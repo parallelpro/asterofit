@@ -9,7 +9,7 @@ readme = "README.md"
 license = { file = "LICENSE" }
 authors = [{ name = "Yaguang Li", email = "yaguangl@hawaii.edu" }]
 requires-python = ">=3.11"
-dependencies = ["corner", "h5py", "matplotlib", "numpy", "pandas", "scipy"]
+dependencies = ["h5py", "matplotlib", "numpy", "pandas", "scipy"]
 dynamic = ["version"]
 
 [project.optional-dependencies]

@@ -54,9 +54,9 @@ def main():
 
     config = Config.from_toml(
         Path(__file__).with_name("demo.toml"),
-        filepath_stellar_params=path_stars,
-        filepath_stellar_freqs=path_modes,
-        filepath_output=ROOT / "demo_results",
+        stars_file=path_stars,
+        modes_file=path_modes,
+        output_dir=ROOT / "demo_results",
     )
     grid(read_models, tracks, config).run()
 

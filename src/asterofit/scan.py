@@ -15,10 +15,11 @@ from .surface import (
     prescribed_coefficients_batch,
 )
 
-__all__ = ["score_track", "empty_columns"]
+__all__ = ["score_track", "empty_columns", "time_steps"]
 
 CHI2_CLASSICAL_MAX = 16.0  # 4 sigma
 DNU_TOLERANCE = 0.15  # accepted relative difference between model and observed Dnu
+GAP_FACTOR = 100.0  # an age step this much longer than the ones next to it is a gap in the track
 BATCH_SIZE = 4096  # models scored at once; bounds memory
 
 
@@ -44,7 +45,7 @@ def score_track(table, stars, config):
     """
     # Only the candidates of each star are stored, not a chi2 for every star and model.
     needed = np.zeros(len(table), dtype=bool)  # models that at least one star needs
-    if config.if_classical:
+    if config.use_classical:
         observables = np.column_stack([np.asarray(table[c], dtype=float) for c in config.observables])
         candidates = []
         for star in stars:
@@ -56,30 +57,72 @@ def score_track(table, stars, config):
         candidates = [(np.arange(len(table)), None)] * len(stars)
         needed[:] = True
 
-    if config.if_seismic:
+    if config.use_seismic:
         needed = np.flatnonzero(needed)
         modes = _TrackModes(table, needed, config)  # unpack the modes once, for all stars
 
-    estimators = {name: np.asarray(table[name]) for name in config.estimators}
+    stored = {name: np.asarray(table[name]) for name in config.stored_columns}
+    if config.use_age_prior:
+        track = None if config.track_id_column is None else table[config.track_id_column]
+        prior = time_steps(table[config.track_age_column], track)
     for star, (rows, chi2) in zip(stars, candidates):
         seismic = {}
-        if config.if_seismic:
+        if config.use_seismic:
             kept, seismic = _score_seismic(modes, np.searchsorted(needed, rows), star, config)
             kept = needed[kept]
             if chi2 is not None:
                 chi2 = chi2[np.searchsorted(rows, kept)]
             rows = kept
-        columns = {name: values[rows].astype(float) for name, values in estimators.items()}
-        if config.if_classical:
+        columns = {name: values[rows].astype(float) for name, values in stored.items()}
+        if config.use_classical:
             columns["chi2_classical"] = chi2
+        if config.use_age_prior:
+            columns["prior"] = prior[rows]
         yield columns | seismic
 
 
 def empty_columns(star, config):
     """What :func:`score_track` returns for a star when no model is kept."""
-    names = [*config.estimators, *(["chi2_classical"] if config.if_classical else [])]
+    names = [*config.stored_columns, *(["chi2_classical"] if config.use_classical else []),
+             *(["prior"] if config.use_age_prior else [])]
     columns = {name: np.empty(0) for name in names}
-    return columns | (_empty_seismic(star, config) if config.if_seismic else {})
+    return columns | (_empty_seismic(star, config) if config.use_seismic else {})
+
+
+def time_steps(age, track=None):
+    """The time each model stands for: half the interval between its two neighbours.
+
+    The steps of a track add up to the age range it covers, except for gaps: steps more
+    than GAP_FACTOR times longer than both adjacent ones, such as a phase for which there
+    are no models. Counting those would give the models next to a gap a huge weight.
+
+    Parameters
+    ----------
+    age : (Nmodel,) array
+    track : (Nmodel,) array, optional
+        Labels telling tracks apart, if there are several.
+    """
+    age = np.asarray(age, dtype=float)
+    if not np.all(np.isfinite(age)):
+        raise ValueError("the age prior needs a finite age for every model")
+    if track is None:
+        if np.any(np.diff(age) < 0):
+            raise ValueError("ages decrease within a table: if it holds more than one track, the "
+                             "age prior needs 'track_id_column'; otherwise, sort it by age")
+        track = np.zeros(len(age))
+    track = np.unique(np.asarray(track), return_inverse=True)[1]
+    order = np.lexsort((age, track))
+
+    # steps[i] lies between the models i-1 and i of the ordered list; zero between tracks
+    steps = np.zeros(len(age) + 1)
+    inner = np.where(np.diff(track[order]) == 0, np.diff(age[order]), 0.0)
+    steps[1:-1] = inner
+    adjacent = np.maximum(steps[:-2], steps[2:])
+    steps[1:-1] = np.where((adjacent > 0) & (inner > GAP_FACTOR * adjacent), 0.0, inner)
+
+    result = np.empty(len(age))
+    result[order] = (steps[:-1] + steps[1:]) / 2
+    return result
 
 
 def _chi2_classical(observables, star):
@@ -114,13 +157,13 @@ class _TrackModes:
     """The modes of selected models of a track, stored flat and served per degree."""
 
     def __init__(self, table, rows, config):
-        freq, counts = _flatten(table[config.col_mode_freq], rows)
-        l, _ = _flatten(table[config.col_mode_l], rows)
+        freq, counts = _flatten(table[config.track_freq_column], rows)
+        l, _ = _flatten(table[config.track_l_column], rows)
         n = inertia = None
-        if config.col_mode_n is not None:
-            n, _ = _flatten(table[config.col_mode_n], rows)
+        if config.track_n_column is not None:
+            n, _ = _flatten(table[config.track_n_column], rows)
         if config.correct_surface:
-            inertia, _ = _flatten(table[config.col_mode_inertia], rows)
+            inertia, _ = _flatten(table[config.track_inertia_column], rows)
         model = np.repeat(np.arange(len(rows)), counts)
 
         self._n_model = len(rows)
@@ -128,10 +171,10 @@ class _TrackModes:
         self._by_degree = {}
         self.scalars = {}
         if config.correct_surface:
-            columns = {"cutoff": config.col_acoustic_cutoff}
-            if config.surface_correction_formula == "prescribed":
-                columns = {"numax": config.col_model_numax, "teff": config.col_model_teff,
-                           "feh": config.col_model_feh}
+            columns = {"cutoff": config.track_cutoff_column}
+            if config.surface_method == "prescribed":
+                columns = {"numax": config.track_numax_column, "teff": config.track_teff_column,
+                           "feh": config.track_feh_column}
             self.scalars = {k: np.asarray(table[c], dtype=float)[rows] for k, c in columns.items()}
 
     def _degree(self, l):
@@ -208,9 +251,9 @@ def _score_batch(modes, rows, star, config):
                 "mod_freq_sc": corrected.freq, **surface}
 
     keep = np.isfinite(dnu) & np.all(np.isfinite(corrected.freq), axis=1)
-    if config.require_negative_surface_correction:
+    if config.surface_negative_only:
         keep &= np.all(corrected.delta <= 0, axis=1)
-    if config.require_absolute_surface_correction_increase_with_nu:
+    if config.surface_growing_only:
         size, freq = np.abs(corrected.delta[:, radial]), star.freq[radial]
         keep &= size[:, np.argmax(freq)] > size[:, np.argmin(freq)]
     return rows[keep], {name: values[keep] for name, values in columns.items()}
@@ -233,7 +276,7 @@ def _match(modes, star):
 
 def _correct_surface(raw_modes, raw_columns, scalars, star, config):
     """Apply the surface correction; returns the corrected modes and its parameters."""
-    formula, radial_modes = config.surface_correction_formula, raw_modes[0]
+    formula, radial_modes = config.surface_method, raw_modes[0]
     if formula == "prescribed":
         scale = scalars["numax"]
         anchors = prescribed_anchors(config.surface_prescription, **scalars)

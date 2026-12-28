@@ -8,7 +8,7 @@ import numpy as np
 
 from .config import Config
 from .observations import load_stars
-from .output import write_star
+from .output import write_star, write_summary
 from .results import ModelStore, ScratchFolder, StarResults, load_star
 from .scan import score_track
 
@@ -31,7 +31,7 @@ class Grid:
     read_models : callable
         ``read_models(track)`` returns one track as a table (numpy structured
         array, astropy Table, ...) indexed by column name, or None to skip it. With
-        ``Nthread > 1`` it must be defined at the top level of a module.
+        ``workers > 1`` it must be defined at the top level of a module.
     tracks : sequence
         What to pass to ``read_models``, typically file paths. A worker holds one of
         these tables in memory at a time.
@@ -45,7 +45,7 @@ class Grid:
     starIDs : array of str
     star_results : StarResults
         Set by :meth:`run`. ``star_results[istar][column]`` is an array over the models
-        kept for a star: the estimators, chi2 and seismic columns, as in ``data.h5``.
+        kept for a star: the parameters, chi2 and seismic columns, as in ``data.h5``.
     """
 
     def __init__(self, read_models, tracks, params):
@@ -70,33 +70,34 @@ class Grid:
         """Scan all tracks, compute chi2, and write each star's output."""
         self.star_results = None  # free the results of an earlier run
         config = self.config
-        if config.Nthread == 1:
+        if config.workers == 1:
             self._run(map)
         else:
-            with config.executor_class(max_workers=config.Nthread) as executor:
+            with config.executor_class(max_workers=config.workers) as executor:
                 self._run(executor.map)
 
     def _run(self, map_):
         config, stars = self.config, self.stars
-        Path(config.filepath_output).mkdir(parents=True, exist_ok=True)
-        scratch = ScratchFolder(config.filepath_output)
+        Path(config.output_dir).mkdir(parents=True, exist_ok=True)
+        scratch = ScratchFolder(config.output_dir)
 
         logger.info("scanning %d tracks for %d stars", self.Ntrack, self.Nstar)
-        n_task = max(1, min(self.Ntrack, config.Nthread * TASKS_PER_WORKER))
+        n_task = max(1, min(self.Ntrack, config.workers * TASKS_PER_WORKER))
         bounds = np.linspace(0, self.Ntrack, n_task + 1).astype(int)
         chunks = [self.tracks[start:stop] for start, stop in zip(bounds[:-1], bounds[1:])]
         # each task may keep an equal share in memory, so that together they respect the limit
-        limit = config.max_results_memory_gb * 1e9 / n_task
+        limit = config.model_memory_gb * 1e9 / n_task
         stores = [ModelStore(len(stars), scratch.path / str(i), limit) for i in range(n_task)]
         stores = list(map_(_scan_tracks, [self.read_models] * n_task, chunks,
                            [stars] * n_task, [config] * n_task, stores))
         parts = [[part for store in stores for part in store.parts(istar)] for istar in range(len(stars))]
         self.star_results = StarResults(stars, parts, config, scratch)
 
-        logger.info("writing results to %s", config.filepath_output)
+        logger.info("writing results to %s", config.output_dir)
         # stars are assembled by the workers, one at a time each
-        for _ in map_(_finish_star, stars, parts, [config] * len(stars)):
-            pass  # errors in workers are raised here
+        rows = list(map_(_finish_star, stars, parts, [config] * len(stars)))
+        if config.save_summary:
+            write_summary(stars, rows, config)
 
 
 def _scan_tracks(read_models, tracks, stars, config, store):
@@ -117,4 +118,4 @@ def _scan_track(read_models, track, stars, config, store):
 
 
 def _finish_star(star, parts, config):
-    write_star(star, load_star(star, parts, config), config)
+    return write_star(star, load_star(star, parts, config), config)

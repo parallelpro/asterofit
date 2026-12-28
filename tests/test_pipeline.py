@@ -14,6 +14,7 @@ from helpers import make_params, read_models, read_models_skipping_1, write_star
 
 import asterofit
 from asterofit.config import read_toml
+from asterofit.params import RENAMED, translate
 
 TRACKS = [100, 0, 1, 2, 3]
 
@@ -45,9 +46,9 @@ def test_true_model_is_the_best(tmp_path):
 
 
 @pytest.mark.parametrize("changes", [
-    {"Nthread": 2},
-    {"Nthread": 2, "executor_class": ThreadPoolExecutor},
-    {"Nthread": 9, "executor_class": ThreadPoolExecutor}])
+    {"workers": 2},
+    {"workers": 2, "executor_class": ThreadPoolExecutor},
+    {"workers": 9, "executor_class": ThreadPoolExecutor}])
 def test_parallel_equals_serial(tmp_path, changes):
     assert_same_results(run(tmp_path), run(tmp_path, **changes))
 
@@ -66,7 +67,7 @@ def test_skipped_tracks(tmp_path):
     assert len(run(tmp_path, read_models_skipping_1, tracks=[1]).star_results[0]["chi2"]) == 0
 
 
-@pytest.mark.parametrize("changes", [{"if_seismic": False}, {"if_classical": False}])
+@pytest.mark.parametrize("changes", [{"use_seismic": False}, {"use_classical": False}])
 def test_one_kind_of_constraint(tmp_path, changes):
     grid = run(tmp_path, **changes)
     assert len(grid.star_results[0]["chi2"]) > 0
@@ -86,41 +87,47 @@ def test_output_files(tmp_path, nthread):
     log = output / "1001" / "log.txt"
     log.parent.mkdir(parents=True)
     log.write_text("from an earlier, failed run")
-    grid = run(tmp_path, tracks=[100] * 4, Nthread=nthread, filepath_output=str(output), if_plot=True,
-               if_data=True, if_correct_surface=True, if_add_model_error=True)
+    grid = run(tmp_path, tracks=[100] * 4, workers=nthread, output_dir=str(output), save_summary=True,
+               save_models=True, surface_method="cubic", model_error_method="add", use_age_prior=True)
 
-    assert sorted(p.name for p in output.iterdir()) == ["1001", "1002", "1003", "1004"]
+    assert sorted(p.name for p in output.iterdir()) == ["1001", "1002", "1003", "1004", "summary.csv"]
     assert sorted(p.name for p in log.parent.iterdir()) == [
-        "corner_prob.png", "corner_prob_classical.png", "corner_prob_seismic.png", "data.h5",
-        "echelle_top10_prob_seismic.png", "summary_best.txt", "summary_prob.txt",
-        "summary_prob_classical.txt", "summary_prob_seismic.txt"]
+        "constraints.png", "data.h5", "echelle.png", "posterior.png", "summary_best.txt",
+        "summary_prob.txt", "summary_prob_classical.txt", "summary_prob_seismic.txt"]
     assert [p.name for p in (output / "1004").iterdir()] == ["log.txt"]
 
     with h5py.File(log.parent / "data.h5") as file:
         assert set(file) == set(grid.star_results[0])
+        assert np.all(file["prior"][:] > 0)
         np.testing.assert_array_equal(file["mod_freq_sc"], grid.star_results[0]["mod_freq_sc"])
     names = ["star_age", "star_mass", "Teff", "luminosity", "Dnu_freq", "eps", "Dnu_freq_sc", "eps_sc",
              "surf_a3", "surf_corr_at_numax"]
     quantiles = pd.read_csv(log.parent / "summary_prob.txt")
-    assert list(quantiles) == names and len(quantiles) == 3
+    assert list(quantiles) == ["quantile", *names] and quantiles["quantile"].tolist() == [0.16, 0.5, 0.84]
     best = pd.read_csv(log.parent / "summary_best.txt")
     assert list(best) == ["best_model_by", "chi2", *names]
     assert best["best_model_by"].tolist() == ["chi2", "chi2_classical", "chi2_seismic"]
     assert best["chi2"][0] == pytest.approx(grid.star_results[0]["chi2"].min())
 
+    summary = pd.read_csv(output / "summary.csv", index_col="KIC")
+    assert summary.index.tolist() == [1001, 1002, 1003, 1004]
+    first = summary.loc[1001]
+    assert first[["star_age_p16", "star_age", "star_age_p84"]].tolist() == pytest.approx(quantiles["star_age"].tolist())
+    assert first["star_age_best"] == pytest.approx(best["star_age"][0])
+    assert summary.loc[1004, "flag"] == "too_few_models" and np.isnan(summary.loc[1004, "star_age"])
+
 
 @pytest.mark.parametrize("changes, error, match", [
-    ({"col_starIDs": None}, ValueError, "col_starIDs"),
-    ({"if_seismic": False, "if_classical": False}, ValueError, "at least one"),
-    ({"if_regularize": True}, NotImplementedError, "if_regularize"),
-    ({"filepath_stellar_freqs": None}, ValueError, "filepath_stellar_freqs"),
-    ({"if_correct_surface": True, "surface_correction_formula": "x"}, ValueError, "must be one of"),
-    ({"if_correct_surface": True, "surface_correction_formula": "prescribed"}, ValueError, "prescription"),
-    ({"if_plot": True, "estimators_to_plot": ["radius"]}, ValueError, "radius"),
-    ({"estimators": ["eps"], "estimators_to_plot": ["eps"]}, ValueError, "reserved"),
+    ({"star_id_column": None}, ValueError, "star_id_column"),
+    ({"use_seismic": False, "use_classical": False}, ValueError, "at least one"),
+    ({"modes_file": None}, ValueError, "modes_file"),
+    ({"surface_method": "x"}, ValueError, "must be one of"),
+    ({"surface_method": "prescribed"}, ValueError, "prescription"),
+    ({"save_summary": True, "corner": ["radius"]}, ValueError, "radius"),
+    ({"parameters": ["eps"], "corner": ["eps"]}, ValueError, "reserved"),
     ({"observables": ["Teff", "logg"]}, ValueError, "logg"),
-    ({"if_plot": "false"}, ValueError, "without quotes"),
-    ({"if_add_model_error": True, "col_model_error": "nope"}, ValueError, "nope")])
+    ({"save_summary": "false"}, ValueError, "without quotes"),
+    ({"model_error_method": "add", "star_model_error_column": "nope"}, ValueError, "nope")])
 def test_configuration_errors_are_raised_before_scanning(tmp_path, changes, error, match):
     with pytest.raises(error, match=match):
         asterofit.grid(read_models, TRACKS, make_params(tmp_path, **changes))
@@ -132,8 +139,57 @@ def test_unknown_parameters_are_reported(tmp_path):
 
 
 def test_old_template_still_works():
-    config = asterofit.Config.from_params(asterofit.user_setup_params)
-    assert config.add_model_error_method == 3 and config.surface_correction_formula == "cubic"
+    with pytest.warns(FutureWarning, match="Nthread -> workers"):
+        config = asterofit.Config.from_params(asterofit.user_setup_params | {"Nthread": 3})
+    assert config.workers == 3
+    assert config.model_error_method == "scale" and config.surface_method == "cubic"
+
+
+def test_old_option_names(tmp_path):
+    new = make_params(tmp_path)
+    current = {new_name: old for old, new_name in RENAMED.items()}
+    merged = ("surface_method", "model_error_method")
+    old = {current.get(name, name): value for name, value in new.items() if name not in merged}
+    old |= {"if_correct_surface": False, "if_add_model_error": False, "if_classical_independent": True}
+    with pytest.warns(FutureWarning):
+        assert asterofit.Config.from_params(old) == asterofit.Config.from_params(new)
+    assert set(RENAMED.values()) <= {f.name for f in fields(asterofit.Config)}
+
+
+@pytest.mark.filterwarnings("ignore:options were renamed")
+@pytest.mark.parametrize("old, new", [
+    ({"if_correct_surface": True}, {"surface_method": "cubic"}),
+    ({"surface_correction_formula": "combined"}, {"surface_method": "combined"}),
+    ({"if_correct_surface": False, "surface_correction_formula": "combined"}, {"surface_method": "none"}),
+    ({"if_add_model_error": False, "add_model_error_method": 3}, {"model_error_method": "none"}),
+    ({"add_model_error_method": 1}, {"model_error_method": "percentile"}),
+    ({"if_classical_independent": False}, {"use_covariances": True}),
+    ({"if_regularize": False, "Nreg": 0}, {})])
+def test_old_options_that_were_merged(old, new):
+    assert translate(old) == new
+
+
+def test_contradicting_old_options_are_errors():
+    with pytest.raises(ValueError, match="workers"):
+        translate({"Nthread": 1, "workers": 2})
+    with pytest.raises(ValueError, match="without quotes"):
+        translate({"if_correct_surface": "false"})
+    with pytest.raises(NotImplementedError):
+        translate({"if_regularize": True})
+
+
+@pytest.mark.filterwarnings("ignore:options were renamed")
+def test_changes_replace_options_of_a_file_under_either_name(tmp_path):
+    path = tmp_path / "run.toml"
+    params = {name: value for name, value in make_params(tmp_path).items() if name != "surface_method"}
+    lines = [f"{name} = {json.dumps(value)}" for name, value in params.items()]
+    path.write_text("\n".join([*lines, "Nthread = 2", 'surface_correction_formula = "combined"']))
+    config = asterofit.Config.from_toml(path, workers=5, surface_method="none")
+    assert (config.workers, config.surface_method) == (5, "none")
+    assert asterofit.Config.from_toml(path, if_correct_surface=False).surface_method == "none"
+    assert asterofit.Config.from_toml(path).surface_method == "combined"
+    path.write_text("\n".join([*lines, "workers = 2"]))
+    assert asterofit.Config.from_toml(path, Nthread=5).workers == 5
 
 
 def test_defaults_file_documents_every_option(tmp_path):
@@ -152,20 +208,20 @@ def test_toml_file(tmp_path):
     path.write_text("\n".join([*lines[:5], "[any_section]", *lines[5:]]))
     from_file = asterofit.grid(read_models, TRACKS, path)
     assert from_file.config == asterofit.Config.from_params(params)
-    assert asterofit.Config.from_toml(path, Nthread=3).Nthread == 3
+    assert asterofit.Config.from_toml(path, workers=3).workers == 3
 
-    path.write_text("Nthread = 1\n[computing]\nNthread = 2")
-    with pytest.raises(ValueError, match="more than once.*Nthread"):
+    path.write_text("workers = 1\n[computing]\nworkers = 2")
+    with pytest.raises(ValueError, match="more than once.*workers"):
         read_toml(path)
 
 
 @pytest.mark.parametrize("nthread", [1, 2])
 @pytest.mark.parametrize("limit", [0, 5e-6])  # GB: move every track to file, or some of them
 def test_results_do_not_depend_on_the_memory_limit(tmp_path, nthread, limit):
-    changes = {"if_correct_surface": True, "Nthread": nthread}
+    changes = {"surface_method": "cubic", "use_age_prior": True, "workers": nthread}
     in_memory = run(tmp_path, **changes)
     assert list((tmp_path / "output").glob(".scan-*")) == []
-    limited = run(tmp_path, max_results_memory_gb=limit, **changes)
+    limited = run(tmp_path, model_memory_gb=limit, **changes)
     assert len(list((tmp_path / "output").glob(".scan-*/*"))) > 0  # or this would test nothing
     assert_same_results(in_memory, limited)
     del limited

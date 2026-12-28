@@ -3,7 +3,7 @@ __pycache__/
 test_models/*
 test_output/*
 test_samples/*
-results*
+/results*
 demo_results/
 inputs*
 grid/*

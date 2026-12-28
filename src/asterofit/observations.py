@@ -41,16 +41,16 @@ class StarObs:
 
 def load_stars(config):
     """Read the stellar parameter (and frequency) tables into a list of StarObs."""
-    table = pd.read_csv(config.filepath_stellar_params)
-    _require_columns(table, [config.col_starIDs], config.filepath_stellar_params)
-    star_ids = table[config.col_starIDs].astype(str).to_list()
+    table = pd.read_csv(config.stars_file)
+    _require_columns(table, [config.star_id_column], config.stars_file)
+    star_ids = table[config.star_id_column].astype(str).to_list()
     if len(set(star_ids)) < len(star_ids):
-        raise ValueError(f"duplicate star IDs in {config.filepath_stellar_params}")
+        raise ValueError(f"duplicate star IDs in {config.stars_file}")
 
     per_star = [{"star_id": star_id} for star_id in star_ids]
-    if config.if_classical:
+    if config.use_classical:
         _add_classical(per_star, table, config)
-    if config.if_seismic:
+    if config.use_seismic:
         _add_seismic(per_star, table, config)
 
     stars = [StarObs(**values) for values in per_star]
@@ -66,13 +66,13 @@ def _require_columns(table, columns, path):
 
 def _add_classical(per_star, table, config):
     names = list(config.observables)
-    _require_columns(table, names, config.filepath_stellar_params)
+    _require_columns(table, names, config.stars_file)
     for star, values in zip(per_star, table[names].to_numpy(float)):
         star["params"] = values
 
-    if config.if_classical_independent:
+    if not config.use_covariances:
         error_names = [f"e_{name}" for name in names]
-        _require_columns(table, error_names, config.filepath_stellar_params)
+        _require_columns(table, error_names, config.stars_file)
         for star, errors in zip(per_star, table[error_names].to_numpy(float)):
             star["params_err"] = errors
         return
@@ -83,26 +83,26 @@ def _add_classical(per_star, table, config):
             column = f"c_{name_i}_{name_j}"
             if column not in table.columns:
                 column = f"c_{name_j}_{name_i}"
-            _require_columns(table, [column], config.filepath_stellar_params)
+            _require_columns(table, [column], config.stars_file)
             covariance[:, i, j] = covariance[:, j, i] = table[column]
     for star, inverse in zip(per_star, np.linalg.inv(covariance)):
         star["params_cov_inv"] = inverse
 
 
 def _add_seismic(per_star, table, config):
-    columns = {"Dnu": config.col_obs_Dnu, "numax": config.col_obs_numax}
+    columns = {"Dnu": config.star_dnu_column, "numax": config.star_numax_column}
     if config.needs_model_error_column:
-        columns["model_freq_err"] = config.col_model_error
-    _require_columns(table, columns.values(), config.filepath_stellar_params)
+        columns["model_freq_err"] = config.star_model_error_column
+    _require_columns(table, columns.values(), config.stars_file)
     for field, column in columns.items():
         for star, value in zip(per_star, table[column].to_numpy(float)):
             star[field] = value
 
-    modes = pd.read_csv(config.filepath_stellar_freqs)
-    mode_columns = [config.col_obs_freq, config.col_obs_e_freq, config.col_obs_l]
-    _require_columns(modes, [config.col_starIDs, *mode_columns], config.filepath_stellar_freqs)
-    modes = modes.sort_values(config.col_obs_l, kind="stable")
-    by_star = dict(list(modes.groupby(modes[config.col_starIDs].astype(str))))
+    modes = pd.read_csv(config.modes_file)
+    mode_columns = [config.mode_freq_column, config.mode_error_column, config.mode_l_column]
+    _require_columns(modes, [config.star_id_column, *mode_columns], config.modes_file)
+    modes = modes.sort_values(config.mode_l_column, kind="stable")
+    by_star = dict(list(modes.groupby(modes[config.star_id_column].astype(str))))
     for star in per_star:
         rows = by_star.get(star["star_id"], modes.iloc[:0])
         star["freq"], star["freq_err"], star["l"] = rows[mode_columns].to_numpy(float).T
@@ -110,11 +110,11 @@ def _add_seismic(per_star, table, config):
 
 def _warn_unusable(stars, config):
     """Name the stars whose observations guarantee that no model is accepted."""
-    if config.if_classical:
+    if config.use_classical:
         bad = [s.star_id for s in stars if not np.all(np.isfinite(s.params))]
         if bad:
             logger.warning("no model can match star(s) with a missing observable: %s", ", ".join(bad))
-    if config.if_seismic:
+    if config.use_seismic:
         bad = [s.star_id for s in stars if np.sum(s.l == 0) < MIN_RADIAL_MODES]
         if bad:
             logger.warning("no model can match star(s) with fewer than %d l=0 modes: %s",

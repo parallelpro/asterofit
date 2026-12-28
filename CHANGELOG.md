@@ -1,5 +1,25 @@
 # Changelog
 
+## Unreleased
+
+- Options have new names, listed in `defaults.toml`. The old names still work, with a
+  warning that gives the new ones. Pairs of a switch and a method became one option:
+  `surface_method` and `model_error_method`, both with the choice `"none"`. The options of
+  the regularization, which was never implemented, are gone.
+- New figures in the style of soloist: `posterior.png`, `echelle.png` and
+  `constraints.png` instead of `corner_prob*.png` and `echelle_top10_prob_seismic.png`.
+  The package `corner` is no longer needed.
+- `summary.csv` has the results of all stars, with flags for doubtful ones.
+- `summary_prob*.txt` have a first column `quantile`.
+- `data.h5` also has the observables. A "/" in a column name becomes "_" there.
+- `use_age_prior` weights each model by the time it stands for on its track, which is a
+  prior uniform in age. It is off by default. Tables holding several tracks also need
+  `track_id_column`. The weight is saved as the column `prior` in `data.h5`.
+- `surface_method = "marginalized"` integrates the likelihood over an unknown offset of
+  each mode instead of correcting the frequencies (Kallinger 2026, MNRAS 548, stag736).
+  Eq. 17 of the paper has a sign error, which is not reproduced here.
+- `results.py` was missing from the repository, so that a fresh clone did not work.
+
 ## 0.2.0
 
 A rewrite. `grid(read_models, tracks, params).run()`, the parameter names and the
