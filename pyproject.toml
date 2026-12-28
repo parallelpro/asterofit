@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "asterofit"
+description = "An asteroseismic grid modelling analysis toolkit"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Yaguang Li", email = "yaguangl@hawaii.edu" }]
+requires-python = ">=3.11"
+dependencies = ["corner", "h5py", "matplotlib", "numpy", "pandas", "scipy"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+demo = ["astropy", "openpyxl"]
+test = ["astropy", "pytest"]
+
+[project.urls]
+Repository = "https://github.com/parallelpro/asterofit"
+
+[tool.setuptools.dynamic]
+version = { attr = "asterofit.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+asterofit = ["*.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src", "tests"]

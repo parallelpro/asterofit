@@ -1,0 +1,164 @@
+# All options of asterofit, with their default values.
+#
+# For your own run, make a new file with just the options you want to change and pass
+# it to grid(read_models, tracks, "my_run.toml"). Options left out of that file keep
+# the values below. Lines starting with "# name =" are options without a default.
+#
+# The [sections] are only for readability: an option may be in any section, or in none.
+# Relative paths are relative to the folder you run Python in.
+
+
+[data]
+# --- required ---
+
+# Columns to compare with the models. The names must be the same in the stellar
+# parameter table and in the tracks.
+# observables = ["Teff", "FeH", "luminosity"]
+
+# Columns of the tracks to estimate.
+# estimators = ["star_age", "star_mass", "radius"]
+
+# Columns to show in the corner plots; best kept to the essentials. Besides estimators,
+# these can be computed columns such as "Dnu_freq" and "eps".
+# estimators_to_plot = ["star_age", "star_mass"]
+
+# Table (csv) of stellar parameters, one row per star.
+# filepath_stellar_params = "samples.csv"
+
+# Column with the star IDs, in both tables. Also the names of the output folders.
+# col_starIDs = "KIC"
+
+# --- required if if_seismic = true ---
+
+# Table (csv) of observed modes, one row per mode.
+# filepath_stellar_freqs = "modes.csv"
+
+# Its columns: frequency, uncertainty and degree l.
+col_obs_freq = "fc"
+col_obs_e_freq = "e_fc"
+col_obs_l = "l"
+
+# Columns of the stellar parameter table: Dnu and numax.
+col_obs_Dnu = "Dnu"
+col_obs_numax = "numax"
+
+
+[output]
+# Folder for the results; each star gets a subfolder.
+filepath_output = "output/"
+
+# Write summary tables and corner plots.
+if_plot = true
+
+# Also plot an echelle diagram of the 10 models with the lowest seismic chi2.
+if_plot_echelle = true
+
+# Write all kept models to data.h5.
+if_data = true
+
+
+[computing]
+# Number of worker processes. Each one holds one track file in memory at a time.
+Nthread = 1
+
+# Memory (GB) for the models kept during the scan, over all workers. What does not fit
+# is moved to a temporary file in filepath_output, which hardly takes longer. This is not
+# the total memory use: expect up to 5 times this value, because of the copies made when
+# moving results between processes, plus one track file per worker.
+max_results_memory_gb = 0.5
+
+# The kind of workers can only be changed from Python, with the option executor_class:
+# any class with the interface of concurrent.futures.Executor.
+
+
+[classical]
+# Use the observables as constraints.
+if_classical = true
+
+# Weight of the classical chi2.
+weight_classical = 1.0
+
+# true: independent uncertainties, from columns "e_<observable>", e.g. "e_Teff".
+# false: covariances, from columns "c_<observable>_<observable>" for every pair,
+# e.g. "c_Teff_Teff", "c_Teff_FeH".
+if_classical_independent = true
+
+# Track column with the stellar age. Reserved for an age prior: not implemented yet.
+col_age_name = "star_age"
+
+
+[seismic]
+# Use individual mode frequencies as constraints.
+if_seismic = false
+
+# Weight of the seismic chi2.
+weight_seismic = 1.0
+
+# Divide the chi2 of each degree l by its number of modes. Frequency uncertainties are
+# sometimes so small that the seismic chi2 would outweigh the classical one entirely;
+# this option and the weights set their relative importance.
+if_reduce_seis_chi2 = true
+
+# Track columns holding one array per model: frequency, degree and inertia. Inertia is
+# only needed for a surface correction.
+col_mode_freq = "mode_freq"
+col_mode_l = "mode_l"
+col_mode_inertia = "mode_inertia"
+
+# Same, for the radial order. Without it, modes are numbered by frequency, and epsilon is
+# only determined up to an integer.
+# col_mode_n = "mode_n"
+
+# Track column with the acoustic cutoff frequency. Only needed for a surface correction.
+col_acoustic_cutoff = "acoustic_cutoff"
+
+
+[surface_correction]
+# Correct the model frequencies for the surface effect.
+if_correct_surface = true
+
+# "cubic", "combined": Ball & Gizon (2014)
+# "kjeldsen": power law in frequency, Kjeldsen et al. (2008)
+# "prescribed": "combined", with coefficients from a prescription instead of a fit
+surface_correction_formula = "cubic"
+
+# Discard models in which the correction of any matched mode is positive.
+require_negative_surface_correction = false
+
+# Discard models in which the correction of l=0 modes is not larger at high frequency.
+require_absolute_surface_correction_increase_with_nu = false
+
+# Required for "prescribed": 8 parameters t, giving the correction at numax (first four)
+# and at 1.1 numax (last four) as t0 * g^t1 * (Teff/5772)^t2 * (1 + t3 * [Fe/H]), where
+# the gravity g is (numax/3090) * sqrt(Teff/5772); and the track columns to use.
+# surface_prescription = [-3.0, 0.8, -1.0, 0.1, -4.0, 0.9, -1.2, 0.1]
+# col_model_numax = "numax"
+# col_model_teff = "Teff"
+# col_model_feh = "FeH"
+
+
+[model_error]
+# Allow for a systematic error of the model frequencies in the seismic chi2.
+if_add_model_error = true
+
+# 1: add the rms frequency difference of the model at percentile rescale_percentile
+#    (models sorted by that difference) in quadrature to the observed errors.
+# 2: add the value in column col_model_error in quadrature to the observed errors.
+# 3: multiply the observed errors of each degree by a factor, such that the smallest one
+#    equals the value in column col_model_error.
+add_model_error_method = 2
+
+# For method 1.
+rescale_percentile = 0.0
+
+# For methods 2 and 3: a column of the stellar parameter table.
+col_model_error = "mod_e_freq"
+
+
+[regularization]
+# Weight the Nreg lowest modes of each degree separately. Not implemented yet: setting
+# if_regularize to true raises an error.
+if_regularize = false
+weight_reg = 1.0
+Nreg = 0
+if_reduce_seis_reg_chi2 = true

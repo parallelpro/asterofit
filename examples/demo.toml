@@ -1,0 +1,24 @@
+# Options for demo.py. Everything not set here has the value in src/asterofit/defaults.toml.
+# demo.py itself sets the options that are paths.
+
+[data]
+observables = ["luminosity", "Teff", "[M/H]"]
+estimators = [
+    "index", "star_age", "star_mass", "radius", "density", "Teff", "luminosity", "FeH",
+    "numax_scaling", "fov_core", "fov_shell", "amlt", "Yinit", "Zinit", "profile_number",
+]
+estimators_to_plot = ["star_age", "star_mass", "radius", "density"]
+col_starIDs = "KIC"
+
+[computing]
+Nthread = 8
+
+[seismic]
+if_seismic = true
+col_mode_n = "mode_n"
+
+[surface_correction]
+if_correct_surface = false
+
+[model_error]
+add_model_error_method = 2
