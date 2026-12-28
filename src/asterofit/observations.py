@@ -1,10 +1,12 @@
 """Observed stars: loading the input tables into one plain object per star."""
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
+
+from .phases import Ratios, observed_orders
 
 __all__ = ["StarObs", "load_stars"]
 
@@ -32,11 +34,20 @@ class StarObs:
     freq_err: np.ndarray | None = None  # (Nmode,)
     l: np.ndarray | None = None  # (Nmode,)
     model_freq_err: float | None = None
+    order: np.ndarray | None = None  # (Nmode,), radial orders up to a common constant
+    ratios: Ratios | None = None
 
     @property
     def degrees(self):
         """The distinct angular degrees observed, ascending."""
         return np.unique(self.l)
+
+    @property
+    def has_phases(self):
+        """Whether the modes allow comparing degrees with each other: ratios, or epsilon."""
+        if self.order is None or len(self.degrees) < 2:
+            return False
+        return self.ratios is None or len(self.ratios.value) > 0
 
 
 def load_stars(config):
@@ -54,6 +65,8 @@ def load_stars(config):
         _add_seismic(per_star, table, config)
 
     stars = [StarObs(**values) for values in per_star]
+    if config.compare_phases:
+        stars = [_with_phases(star, config) for star in stars]
     _warn_unusable(stars, config)
     return stars
 
@@ -108,6 +121,16 @@ def _add_seismic(per_star, table, config):
         star["freq"], star["freq_err"], star["l"] = rows[mode_columns].to_numpy(float).T
 
 
+def _with_phases(star, config):
+    """Add what surface_method "ratios" and "epsilon" need."""
+    if np.sum(star.l == 0) == 0:
+        return star
+    star = replace(star, order=observed_orders(star))
+    if config.surface_method == "ratios":
+        star = replace(star, ratios=Ratios(star, config.surface_ratios))
+    return star
+
+
 def _warn_unusable(stars, config):
     """Name the stars whose observations guarantee that no model is accepted."""
     if config.use_classical:
@@ -119,3 +142,8 @@ def _warn_unusable(stars, config):
         if bad:
             logger.warning("no model can match star(s) with fewer than %d l=0 modes: %s",
                            MIN_RADIAL_MODES, ", ".join(bad))
+    if config.compare_phases:
+        bad = [s.star_id for s in stars if not s.has_phases]
+        if bad:
+            logger.warning("no model can match star(s) without the p modes that surface_method '%s' needs: %s",
+                           config.surface_method, ", ".join(bad))

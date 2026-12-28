@@ -9,8 +9,13 @@
 - New figures in the style of soloist: `posterior.png`, `echelle.png` and
   `constraints.png` instead of `corner_prob*.png` and `echelle_top10_prob_seismic.png`.
   The package `corner` is no longer needed.
+- Labels and units in the figures can be set in the new section `[labels]` of the options,
+  for tracks with other columns or units than those of MESA.
 - `summary.csv` has the results of all stars, with flags for doubtful ones.
-- `summary_prob*.txt` have a first column `quantile`.
+- `summary.txt` replaces `summary_prob*.txt` and `summary_best.txt`. It has one row per
+  parameter, with the median, its errors (`err`, `minus`, `plus`) and the best model.
+- Only the best model is given for columns that say which model it is, such as the number of
+  a track. They are listed in the new option `identifiers`.
 - `data.h5` also has the observables. A "/" in a column name becomes "_" there.
 - `use_age_prior` weights each model by the time it stands for on its track, which is a
   prior uniform in age. It is off by default. Tables holding several tracks also need
@@ -18,6 +23,12 @@
 - `surface_method = "marginalized"` integrates the likelihood over an unknown offset of
   each mode instead of correcting the frequencies (Kallinger 2026, MNRAS 548, stag736).
   Eq. 17 of the paper has a sign error, which is not reproduced here.
+- `surface_method = "ratios"` compares ratios of small to large separations, with their
+  covariances (Roxburgh & Vorontsov 2003, 2013; Roxburgh 2018). `surface_method =
+  "epsilon"` compares the phases epsilon after removing a smooth function of frequency
+  common to all degrees (Roxburgh 2016). In both the surface effect cancels. Models are
+  interpolated to the observed frequencies, and the lowest l=0 mode is also compared
+  directly, to constrain the mean density (`surface_lowest_modes`). Both are for p modes.
 - `results.py` was missing from the repository, so that a fresh clone did not work.
 
 ## 0.2.0

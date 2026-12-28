@@ -19,7 +19,10 @@ BATCH = 0
 
 
 def read_models(filepath):
-    return Table(np.load(filepath, allow_pickle=True))
+    tracks = Table(np.load(filepath, allow_pickle=True))
+    # the column in the files is sqrt(M R^3), which is not a density
+    tracks["density"] = tracks["star_mass"] / tracks["radius"] ** 3
+    return tracks
 
 
 def read_sample():

@@ -108,7 +108,7 @@ def chi2_star(counts, **values):
 def test_each_degree_is_normalised_by_its_own_mode_count(config, counts, reduce):
     star = chi2_star(counts)
     diff = np.random.default_rng(1).uniform(0.1, 10, (4, sum(counts)))
-    result = seismic_chi2(np.sqrt(diff), star, replace(config, seismic_chi2_per_mode=reduce))
+    result = seismic_chi2({"mod_freq": np.sqrt(diff)}, star, replace(config, seismic_chi2_per_mode=reduce))
     expected = [np.sum(diff[:, star.l == l] / star.freq_err[star.l == l] ** 2, axis=1) / (n if reduce else 1)
                 for l, n in enumerate(counts)]
     for l, chi2 in enumerate(expected):
@@ -121,8 +121,8 @@ def test_model_error_methods(config):
     diff = np.array([[0.25] * 4, [1.0] * 4])  # rms differences of 0.5 and 1
 
     def chi2(method, percentile=0):
-        return seismic_chi2(np.sqrt(diff), star, replace(config, model_error_method=method,
-                                                model_error_percentile=percentile))["chi2_seismic"]
+        changed = replace(config, model_error_method=method, model_error_percentile=percentile)
+        return seismic_chi2({"mod_freq": np.sqrt(diff)}, star, changed)["chi2_seismic"]
 
     variance = star.freq_err**2
     assert chi2("percentile") == pytest.approx(np.mean(diff / (variance + 0.5**2), axis=1))

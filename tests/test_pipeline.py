@@ -10,11 +10,19 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
-from helpers import make_params, read_models, read_models_skipping_1, write_stars
+from helpers import (
+    TARGET,
+    make_params,
+    make_track,
+    read_models,
+    read_models_skipping_1,
+    write_stars,
+)
 
 import asterofit
 from asterofit.config import read_toml
 from asterofit.params import RENAMED, translate
+from asterofit.summary import model_weights, quantile
 
 TRACKS = [100, 0, 1, 2, 3]
 
@@ -92,8 +100,7 @@ def test_output_files(tmp_path, nthread):
 
     assert sorted(p.name for p in output.iterdir()) == ["1001", "1002", "1003", "1004", "summary.csv"]
     assert sorted(p.name for p in log.parent.iterdir()) == [
-        "constraints.png", "data.h5", "echelle.png", "posterior.png", "summary_best.txt",
-        "summary_prob.txt", "summary_prob_classical.txt", "summary_prob_seismic.txt"]
+        "constraints.png", "data.h5", "echelle.png", "posterior.png", "summary.txt"]
     assert [p.name for p in (output / "1004").iterdir()] == ["log.txt"]
 
     with h5py.File(log.parent / "data.h5") as file:
@@ -102,19 +109,56 @@ def test_output_files(tmp_path, nthread):
         np.testing.assert_array_equal(file["mod_freq_sc"], grid.star_results[0]["mod_freq_sc"])
     names = ["star_age", "star_mass", "Teff", "luminosity", "Dnu_freq", "eps", "Dnu_freq_sc", "eps_sc",
              "surf_a3", "surf_corr_at_numax"]
-    quantiles = pd.read_csv(log.parent / "summary_prob.txt")
-    assert list(quantiles) == ["quantile", *names] and quantiles["quantile"].tolist() == [0.16, 0.5, 0.84]
-    best = pd.read_csv(log.parent / "summary_best.txt")
-    assert list(best) == ["best_model_by", "chi2", *names]
-    assert best["best_model_by"].tolist() == ["chi2", "chi2_classical", "chi2_seismic"]
-    assert best["chi2"][0] == pytest.approx(grid.star_results[0]["chi2"].min())
+    table = pd.read_csv(log.parent / "summary.txt", sep=r"\s+", index_col="parameter")
+    assert table.index.tolist() == [*names, "chi2"]
+    ends = ["median", "err", "minus", "plus", "best"]
+    assert table.columns.tolist() == [prefix + end for prefix in ("", "classical_", "seismic_") for end in ends]
+    assert table.dtypes.eq(float).all()
+    columns = grid.star_results[0]
+    for prefix, chi2 in (("", "chi2"), ("classical_", "chi2_classical"), ("seismic_", "chi2_seismic")):
+        assert table.loc["chi2", prefix + "best"] == pytest.approx(columns[chi2].min(), rel=1e-5)
+        low, median, high = quantile(columns["star_age"], [0.16, 0.5, 0.84], model_weights(columns, chi2))
+        expected = [median, (high - low) / 2, median - low, high - median, columns["star_age"][columns[chi2].argmin()]]
+        assert table.loc["star_age", [prefix + end for end in ends]].tolist() == pytest.approx(expected, rel=0.01)
 
     summary = pd.read_csv(output / "summary.csv", index_col="KIC")
     assert summary.index.tolist() == [1001, 1002, 1003, 1004]
     first = summary.loc[1001]
-    assert first[["star_age_p16", "star_age", "star_age_p84"]].tolist() == pytest.approx(quantiles["star_age"].tolist())
-    assert first["star_age_best"] == pytest.approx(best["star_age"][0])
+    for name in names:  # both files have the same digits
+        assert first[[name, *(f"{name}_{end}" for end in ends[1:])]].tolist() == table.loc[name, ends].tolist()
     assert summary.loc[1004, "flag"] == "too_few_models" and np.isnan(summary.loc[1004, "star_age"])
+
+
+def read_numbered_models(track):
+    table = make_track(track)
+    table["track number"], table["profile"] = track, np.arange(len(table)) + 0.0
+    return table
+
+
+@pytest.mark.parametrize("changes", [
+    {"identifiers": ["track number", "profile"]},
+    {"identifiers": ["profile"], "track_id_column": "track number",
+     "parameters": ["track number", "profile", "star_age", "star_mass", "Teff", "luminosity"]}])
+def test_only_the_best_model_is_given_for_identifiers(tmp_path, changes):
+    grid = run(tmp_path, read_numbered_models, save_summary=True, **changes)
+    table = pd.read_csv(tmp_path / "output" / "1001" / "summary.txt", sep=r"\s+", index_col="parameter")
+    assert table.index.tolist() == [
+        "star_age", "star_mass", "Teff", "luminosity", "Dnu_freq", "eps", "track_number", "profile", "chi2"]
+    assert table.loc["track_number", "best"] == 100 and table.loc["profile", "best"] == TARGET
+    assert table.loc["track_number", ["median", "err", "minus", "plus"]].isna().all()
+    best = grid.star_results[0]["chi2"].argmin()
+    assert grid.star_results[0]["track number"][best] == 100
+
+    summary = pd.read_csv(tmp_path / "output" / "summary.csv", dtype=str)
+    assert summary.loc[0, ["track number_best", "profile_best"]].tolist() == ["100", str(TARGET)]  # not 100.0
+    assert not {"track number", "track number_err", "profile"} & set(summary)
+
+
+@pytest.mark.parametrize("changes", [{"use_seismic": False}, {"use_classical": False}])
+def test_summary_with_one_kind_of_constraint(tmp_path, changes):
+    run(tmp_path, save_summary=True, **changes)
+    table = pd.read_csv(tmp_path / "output" / "1001" / "summary.txt", sep=r"\s+", index_col="parameter")
+    assert table.columns.tolist() == ["median", "err", "minus", "plus", "best"]
 
 
 @pytest.mark.parametrize("changes, error, match", [
@@ -125,6 +169,7 @@ def test_output_files(tmp_path, nthread):
     ({"surface_method": "prescribed"}, ValueError, "prescription"),
     ({"save_summary": True, "corner": ["radius"]}, ValueError, "radius"),
     ({"parameters": ["eps"], "corner": ["eps"]}, ValueError, "reserved"),
+    ({"identifiers": ["eps"]}, ValueError, "reserved"),
     ({"observables": ["Teff", "logg"]}, ValueError, "logg"),
     ({"save_summary": "false"}, ValueError, "without quotes"),
     ({"model_error_method": "add", "star_model_error_column": "nope"}, ValueError, "nope")])

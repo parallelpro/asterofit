@@ -105,11 +105,10 @@ def number(value, error=None):
     return text.replace("-", "−")
 
 
-def interval(low, median, high):
-    """A median with its distances to the ends of the interval, to two digits of the smaller one."""
-    if not np.all(np.isfinite([low, median, high])):
+def interval(median, down, up):
+    """A median with its errors below and above, to two digits of the smaller one."""
+    if not np.all(np.isfinite([median, down, up])):
         return "–"
-    up, down = high - median, median - low
     smallest = min([d for d in (up, down) if d > 0], default=0)
     if smallest == 0:
         return number(median)

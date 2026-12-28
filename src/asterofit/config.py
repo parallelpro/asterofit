@@ -8,10 +8,13 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
+from matplotlib.cbook import is_math_text
+from matplotlib.mathtext import MathTextParser
 
 from .params import RENAMED, translate
+from .phases import RATIOS
 
-__all__ = ["Config", "DEFAULTS", "SURFACE_COLUMNS", "read_toml"]
+__all__ = ["Config", "DEFAULTS", "SURFACE_COLUMNS", "read_labels", "read_toml"]
 
 REQUIRED = ("stars_file", "star_id_column", "observables", "parameters", "corner")
 
@@ -23,17 +26,17 @@ SURFACE_COLUMNS = {
     "kjeldsen": ("surf_a", "surf_b", *_TWO_TERM),
     "prescribed": ("surf_a1", "surf_a3", *_TWO_TERM),
 }
-SURFACE_METHODS = ("none", *SURFACE_COLUMNS, "marginalized")
+SURFACE_METHODS = ("none", *SURFACE_COLUMNS, "marginalized", "ratios", "epsilon")
 MODEL_ERROR_METHODS = ("none", "add", "scale", "percentile")
 
 
 def read_toml(path):
-    """Read options from a TOML file into a flat dict; section names are ignored."""
+    """Read options from a TOML file into a flat dict; section names other than [labels] are ignored."""
     with open(path, "rb") as file:
         content = tomllib.load(file)
     params = {}
     for name, value in content.items():
-        options = value if isinstance(value, dict) else {name: value}
+        options = value if isinstance(value, dict) and name != "labels" else {name: value}
         repeated = params.keys() & options.keys()
         if repeated:
             raise ValueError(f"option(s) set more than once in {path}: {', '.join(sorted(repeated))}")
@@ -42,6 +45,34 @@ def read_toml(path):
 
 
 DEFAULTS = read_toml(Path(__file__).with_name("defaults.toml"))
+
+
+def read_labels(labels):
+    """The default labels updated with ``labels``, as {column: {"label": text, "factor": number}}."""
+    if not isinstance(labels, dict):
+        raise ValueError("'labels' must be a table with the names of columns")
+    misplaced = sorted(labels.keys() & Config.__dataclass_fields__.keys())
+    if misplaced:
+        raise ValueError(f"option(s) in the section [labels], which is for columns: {', '.join(misplaced)}")
+    result = {}
+    for column, value in (DEFAULTS["labels"] | labels).items():
+        entry = {"factor": 1} | (value if isinstance(value, dict) else {"label": value})
+        label, factor = entry.get("label"), entry["factor"]
+        if entry.keys() != {"label", "factor"} or not isinstance(label, str):
+            raise ValueError(f"the label of '{column}' must be text, or have a 'label' and a 'factor'")
+        if isinstance(factor, bool) or not isinstance(factor, (int, float)) or not 0 < factor < np.inf:
+            raise ValueError(f"the factor of '{column}' in 'labels' must be a positive number")
+        if not label.isprintable():
+            raise ValueError(f"the label of '{column}' has a special character: {label!r}. "
+                             "In TOML, write labels with a backslash in single quotes")
+        # find mistakes now, not when the figures are drawn after the scan
+        if column in labels and is_math_text(label):
+            try:
+                MathTextParser("path").parse(label)
+            except ValueError as error:
+                raise ValueError(f"the label of '{column}' is not valid math text: {label}") from error
+        result[column] = entry
+    return result
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -56,6 +87,7 @@ class Config:
     modes_file: str | None = None
     observables: tuple
     parameters: tuple
+    identifiers: tuple
     corner: tuple
 
     star_id_column: str
@@ -81,6 +113,8 @@ class Config:
     save_echelle: bool
     save_models: bool
 
+    labels: dict
+
     workers: int
     model_memory_gb: float
     executor_class: Any = ProcessPoolExecutor
@@ -100,6 +134,9 @@ class Config:
     surface_max_offset: float
     surface_offset_exponent: float
     surface_curvature_degrees: tuple
+    surface_ratios: tuple
+    surface_epsilon_terms: int
+    surface_lowest_modes: int
 
     model_error_method: str
     model_error_percentile: float
@@ -135,8 +172,13 @@ class Config:
         return cls(**{name: value for name, value in (DEFAULTS | params).items() if name in known})
 
     def __post_init__(self):
-        for name in ("observables", "parameters", "corner"):
+        for name in ("observables", "parameters", "identifiers", "corner"):
             object.__setattr__(self, name, tuple(str(column) for column in getattr(self, name)))
+        object.__setattr__(self, "labels", read_labels(self.labels))
+        for name in ("observables", "corner"):
+            shown = [self.labels[column]["label"] for column in getattr(self, name) if column in self.labels]
+            if len(set(shown)) < len(shown):
+                raise ValueError(f"two columns in '{name}' have the same label: {shown}")
 
         for name, default in DEFAULTS.items():
             # a quoted "false" would count as true
@@ -149,11 +191,11 @@ class Config:
         if self.use_seismic:
             self._validate_seismic()
 
-        clash = set(self.parameters) & {*self.derived_columns, *(["prior"] if self.use_age_prior else [])}
+        clash = {*self.parameters, *self.identifiers} & {*self.derived_columns, *(["prior"] if self.use_age_prior else [])}
         if clash:
             raise ValueError(f"parameter name(s) reserved for computed columns: {sorted(clash)}")
         # catch this now, not after the whole grid has been scanned
-        available = {*self.parameters, *self.derived_columns}
+        available = {*self.parameters, *self.identifiers, *self.derived_columns}
         unavailable = [c for c in self.corner
                        if c not in available and not c.startswith("chi2")]
         if self.save_summary and unavailable:
@@ -165,12 +207,22 @@ class Config:
         for name, choices in (("surface_method", SURFACE_METHODS), ("model_error_method", MODEL_ERROR_METHODS)):
             if getattr(self, name) not in choices:
                 raise ValueError(f"'{name}' must be one of {list(choices)}")
-        if self.surface_method == "marginalized":
+        if (self.marginalize_surface or self.compare_phases) and self.model_error_method == "percentile":
+            raise ValueError("model_error_method 'percentile' would count the surface effect as a model error, as "
+                             f"surface_method '{self.surface_method}' does not correct the frequencies; use 'add' or 'scale'")
+        if self.compare_phases:
+            object.__setattr__(self, "surface_ratios", tuple(self.surface_ratios))
+            if not self.surface_ratios or not set(self.surface_ratios) <= RATIOS.keys():
+                raise ValueError(f"'surface_ratios' must be a list with some of {list(RATIOS)}")
+            if {"r01", "r10"} <= set(self.surface_ratios):
+                raise ValueError("'surface_ratios' cannot have both r01 and r10: they hold the same information")
+            if self.surface_epsilon_terms < 2:
+                raise ValueError("'surface_epsilon_terms' must be at least 2")
+            if self.surface_lowest_modes < 0:
+                raise ValueError("'surface_lowest_modes' must not be negative")
+        if self.marginalize_surface:
             if self.surface_max_offset <= 0:
                 raise ValueError("'surface_max_offset' must be positive")
-            if self.model_error_method == "percentile":
-                raise ValueError("model_error_method 'percentile' would count the surface effect as a model error, "
-                                 "as surface_method 'marginalized' does not correct the frequencies; use 'add' or 'scale'")
             object.__setattr__(self, "surface_curvature_degrees", tuple(self.surface_curvature_degrees))
         if self.surface_method == "prescribed":
             if self.surface_prescription is None or np.size(self.surface_prescription) != 8:
@@ -192,11 +244,17 @@ class Config:
         return self.use_seismic and self.surface_method == "marginalized"
 
     @property
+    def compare_phases(self):
+        """Whether quantities that do not depend on the surface are compared, instead of frequencies."""
+        return self.use_seismic and self.surface_method in ("ratios", "epsilon")
+
+    @property
     def stored_columns(self):
-        """Columns of the tracks to keep: the parameters, and the observables in use."""
+        """Columns of the tracks to keep: the parameters, the identifiers, and the observables in use."""
         computed = {*self.derived_columns, "prior"}
         observables = self.observables if self.use_classical else ()
-        return tuple(dict.fromkeys((*self.parameters, *(name for name in observables if name not in computed))))
+        return tuple(dict.fromkeys((*self.parameters, *self.identifiers,
+                                    *(name for name in observables if name not in computed))))
 
     @property
     def needs_model_error_column(self):
@@ -217,5 +275,11 @@ class Config:
 
     @property
     def summary_columns(self):
-        """Columns of the ``summary_*.txt`` tables."""
-        return (*self.parameters, *self.derived_columns)
+        """Columns to estimate: those that have a median and errors in the summary files."""
+        return tuple(name for name in (*self.parameters, *self.derived_columns) if name not in self.identifier_columns)
+
+    @property
+    def identifier_columns(self):
+        """Columns that say which model it is, so that only the value of the best model has a meaning."""
+        track = [self.track_id_column] if self.track_id_column in self.parameters else []
+        return tuple(dict.fromkeys((*track, *self.identifiers)))

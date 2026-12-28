@@ -6,6 +6,7 @@ import numpy as np
 
 from .dnu import fit_dnu
 from .matching import match_sorted
+from .phases import epsilon_differences, mode_positions
 from .surface import (
     ANCHOR,
     evaluate_batch,
@@ -213,7 +214,7 @@ def _flatten(column, rows):
 
 def _score_seismic(modes, rows, star, config):
     """Returns the kept subset of ``rows`` and its seismic columns."""
-    if np.sum(star.l == 0) == 0:
+    if np.sum(star.l == 0) == 0 or (config.compare_phases and not star.has_phases):
         return rows[:0], _empty_seismic(star, config)
     enough = np.ones(len(rows), dtype=bool)
     for l in star.degrees:
@@ -237,6 +238,10 @@ def _score_batch(modes, rows, star, config):
     columns = {"Dnu_freq": dnu, "eps": eps, "diff_freq": (star.freq - raw.freq) ** 2,
                "mod_freq": raw.freq, "mod_n": raw.n, "mod_inertia": raw.inertia}
     keep = np.abs(dnu / star.Dnu - 1) < DNU_TOLERANCE
+    if config.compare_phases:
+        name, values = _compare_phases(raw_modes, star, config)
+        columns[name] = values
+        keep &= np.all(np.isfinite(values), axis=1)
     rows = rows[keep]
     columns = {name: values[keep] for name, values in columns.items()}
     if not config.correct_surface:
@@ -274,6 +279,15 @@ def _match(modes, star):
     return _Modes(**matched)
 
 
+def _compare_phases(modes, star, config):
+    """Name and values of the column that the seismic chi2 is computed from instead of mod_freq."""
+    radial = modes[0]
+    modes = {l: (m.freq, mode_positions(m.freq, radial.freq, radial.n)) for l, m in modes.items()}
+    if config.surface_method == "ratios":
+        return "mod_ratios", star.ratios.of_models(modes)
+    return "diff_eps", epsilon_differences(modes, star)
+
+
 def _correct_surface(raw_modes, raw_columns, scalars, star, config):
     """Apply the surface correction; returns the corrected modes and its parameters."""
     formula, radial_modes = config.surface_method, raw_modes[0]
@@ -300,4 +314,8 @@ def _empty_seismic(star, config):
     if config.correct_surface:
         per_mode += ["diff_freq_sc", "mod_freq_sc"]
     columns = {name: np.empty(0) for name in config.derived_columns}
+    if config.surface_method == "epsilon":
+        per_mode.append("diff_eps")
+    if config.surface_method == "ratios":
+        columns["mod_ratios"] = np.empty((0, 0 if star.ratios is None else len(star.ratios.value)))
     return columns | {name: np.empty((0, len(star.freq))) for name in per_mode}

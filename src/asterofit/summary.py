@@ -4,9 +4,12 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-__all__ = ["quantile", "model_weights", "summary_tables", "summary_row"]
+from .chi2 import seismic_parts
+
+__all__ = ["quantile", "median_and_errors", "model_weights", "summary_table", "summary_row"]
 
 QUANTILES = (0.16, 0.5, 0.84)
+FITS = {"chi2": "", "chi2_classical": "classical_", "chi2_seismic": "seismic_"}  # prefixes in the table
 MIN_EFFECTIVE = 30  # below this effective number of models, the error bars are not reliable
 
 
@@ -54,45 +57,64 @@ def model_weights(columns, name="chi2"):
     return weights
 
 
-def summary_tables(columns, config):
-    """Weighted quantiles and best models of one star.
+def median_and_errors(x, weights=None):
+    """Weighted median of each column of ``x``, and its distances to the ends of the 68% interval.
 
     Returns
     -------
-    quantiles : dict of DataFrame
-        For each chi2 column ('chi2', 'chi2_classical', 'chi2_seismic') in use: the
-        16, 50 and 84% quantiles (rows) of ``config.summary_columns``.
-    best : DataFrame
-        The model minimising each of those chi2, regardless of the prior.
+    median, minus, plus : the 16 and 84% quantiles are ``median - minus`` and ``median + plus``
+    """
+    low, median, high = quantile(x, QUANTILES, weights)
+    return median, median - low, high - median
+
+
+def summary_table(columns, config):
+    """The results of one star, with a row for each parameter.
+
+    Returns
+    -------
+    DataFrame with the columns
+
+    - ``median``, ``err``, ``minus``, ``plus``: the weighted median, and its distances to the
+      ends of the 68% interval below and above; ``err`` is the average of the two
+    - ``best``: the value of the model with the lowest chi2, regardless of the prior
+
+    and the same with the prefixes ``classical_`` and ``seismic_``, for each kind of
+    constraint alone, if both are in use. Identifiers of the models and the last row, chi2,
+    have only ``best``.
     """
     samples = pd.DataFrame({name: columns[name] for name in config.summary_columns})
-    quantiles, best = {}, []
-    for name in ("chi2", "chi2_classical", "chi2_seismic"):
-        if name not in columns:
-            continue
-        values = quantile(samples.to_numpy(), QUANTILES, model_weights(columns, name))
-        quantiles[name] = pd.DataFrame(values, columns=samples.columns)
-        index = int(np.argmin(columns[name]))
-        best.append({"best_model_by": name, "chi2": columns[name][index], **samples.iloc[index]})
-    return quantiles, pd.DataFrame(best)
+    fits = [name for name in FITS if name in columns]
+    blocks = []
+    for name in fits if len(fits) == len(FITS) else ["chi2"]:
+        median, minus, plus = median_and_errors(samples.to_numpy(), model_weights(columns, name))
+        best = int(np.argmin(columns[name]))
+        block = pd.DataFrame({"median": median, "err": (minus + plus) / 2, "minus": minus, "plus": plus,
+                              "best": samples.iloc[best].to_numpy()}, index=samples.columns)
+        for identifier in config.identifier_columns:
+            block.loc[identifier, "best"] = columns[identifier][best]
+        block.loc["chi2", "best"] = columns[name][best]
+        blocks.append(block.add_prefix(FITS[name]))
+    return pd.concat(blocks, axis=1)
 
 
-def summary_row(star, columns, config, quantiles):
+def summary_row(star, columns, config, table):
     """The results of one star for ``summary.csv``, as a dict.
 
     ``n_effective`` is the number of equally probable models that would give results as
-    uncertain as these: ``sum(w)**2 / sum(w**2)`` for weights w. For every column: the
-    median, the ends of the 68% interval ('_p16', '_p84') and the value of the model with
-    the lowest chi2 ('_best'). For the flags see :func:`_flags`.
+    uncertain as these: ``sum(w)**2 / sum(w**2)`` for weights w. For every parameter X: the
+    median ``X``, and ``X_err``, ``X_minus``, ``X_plus`` and ``X_best``, from the ``table``
+    made by :func:`summary_table`. For the flags see :func:`_flags`.
     """
     weights = model_weights(columns)
     best = int(np.argmin(columns["chi2"]))
     row = {"flag": "", "n_models": int(np.sum(weights > 0)),
            "n_effective": weights.sum() ** 2 / np.sum(weights**2)}
-    row |= {name: columns[name][best] for name in ("chi2", "chi2_classical", "chi2_seismic") if name in columns}
+    row |= {name: columns[name][best] for name in FITS if name in columns}
+    row |= {f"{name}_best": table.loc[name, "best"] for name in config.identifier_columns}
     for name in config.summary_columns:
-        low, median, high = quantiles[name]
-        row |= {name: median, f"{name}_p16": low, f"{name}_p84": high, f"{name}_best": columns[name][best]}
+        row[name] = table.loc[name, "median"]
+        row |= {f"{name}_{end}": table.loc[name, end] for end in ("err", "minus", "plus", "best")}
     row["flag"] = ";".join(_flags(star, columns, config, row, best))
     return row
 
@@ -103,6 +125,7 @@ def _flags(star, columns, config, row, best):
     few_effective_models    a few models carry the weight: the grid is too coarse for this star
     poor_classical_fit      the best model misses the observables by more than 3 sigma
     poor_seismic_fit        the best model has a chi2 per mode above 3 for some degree
+                            (or per ratio, etc., see :func:`asterofit.chi2.seismic_parts`)
     surface_wrong_sign      the correction raises the frequencies; the surface effect needs the opposite
     """
     if row["n_effective"] < MIN_EFFECTIVE:
@@ -110,8 +133,8 @@ def _flags(star, columns, config, row, best):
     if config.use_classical and stats.chi2.sf(row["chi2_classical"], len(config.observables)) < 0.0027:
         yield "poor_classical_fit"
     if config.use_seismic:
-        per_mode = [columns[f"chi2_seismic_l{l:.0f}"][best]
-                    / (1 if config.seismic_chi2_per_mode else np.sum(star.l == l)) for l in star.degrees]
+        per_mode = [columns[f"chi2_seismic_{part}"][best] / (weight if config.seismic_chi2_per_mode else number)
+                    for part, (number, weight) in seismic_parts(star, config).items()]
         if max(per_mode) > 3:
             yield "poor_seismic_fit"
     if config.correct_surface and row["surf_corr_at_numax"] > 0:

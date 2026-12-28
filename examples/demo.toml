@@ -4,15 +4,19 @@
 [input]
 observables = ["luminosity", "Teff", "[M/H]"]
 parameters = [
-    "index", "star_age", "star_mass", "radius", "density", "Teff", "luminosity", "FeH",
-    "numax_scaling", "fov_core", "fov_shell", "amlt", "Yinit", "Zinit", "profile_number",
+    "star_age", "star_mass", "radius", "density", "Teff", "luminosity", "FeH",
+    "numax_scaling", "fov_core", "fov_shell", "amlt", "Yinit", "Zinit",
 ]
+identifiers = ["index", "profile_number"]  # the track, and the model on it
 corner = ["star_age", "star_mass", "radius", "density"]
 
 [columns]
 star_id_column = "KIC"
 track_id_column = "index"  # each file holds many tracks
 track_n_column = "mode_n"
+
+[labels]
+density = { label = '$\rho$ ($10^{-3}\,\rho_\odot$)', factor = 1e3 }
 
 [computing]
 workers = 8

@@ -5,6 +5,11 @@
 # the values below. Lines starting with "# name =" are options without a default.
 #
 # The [sections] are only for readability: an option may be in any section, or in none.
+# The exception is [labels], which holds names of columns instead of options.
+#
+# Units: an observable must have the same unit in stars_file and in the tracks, and all
+# frequencies must be in muHz. Other units do not matter for the fit, except for Teff (K)
+# with surface_method "prescribed". The figures assume the units in [labels].
 # Relative paths are relative to the folder you run Python in.
 
 
@@ -21,6 +26,11 @@
 
 # Columns of the tracks to estimate. Required.
 # parameters = ["star_age", "star_mass", "radius"]
+
+# Columns of the tracks that say which model it is, such as the numbers of its track and
+# profile. A median of them has no meaning, so only the value of the best model is given.
+# track_id_column is one of them automatically, if it is among the parameters.
+identifiers = []
 
 # Those to show in the corner plot; best kept to the essentials. Besides parameters, these
 # can be computed columns such as "Dnu_freq" and "eps". Required.
@@ -80,6 +90,40 @@ save_echelle = true
 save_models = true
 
 
+[labels]
+# What columns are called in the figures, unit included. The units below are those of MESA.
+# If your tracks have others, set those columns here in your own file; the other labels stay.
+# Columns that are not listed appear under their own name. Tables and data.h5 always have
+# the names and units of the tracks.
+#
+# A label is either text, or { label = text, factor = number } to multiply the values by a
+# number in the figures. Write it in single quotes, as "\n" in double quotes is a new line.
+# Text between two $ is math. Names with other characters than letters, digits, "_" and "-"
+# need quotes: "[M/H]" = '[M/H]'.
+star_age = { label = 'age (Gyr)', factor = 1e-9 }  # if it is in Gyr already: star_age = 'age (Gyr)'
+star_mass = '$M$ (M$_\odot$)'
+radius = '$R$ (R$_\odot$)'
+luminosity = '$L$ (L$_\odot$)'
+Teff = '$T_{\rm eff}$ (K)'
+FeH = '[Fe/H]'
+log_g = '$\log g$'
+logg = '$\log g$'
+Yinit = '$Y_{\rm init}$'
+Zinit = '$Z_{\rm init}$'
+amlt = '$\alpha_{\rm MLT}$'
+
+# Computed by asterofit.
+Dnu_freq = '$\Delta\nu$ ($\mu$Hz)'
+eps = '$\epsilon$'
+Dnu_freq_sc = '$\Delta\nu$, corrected ($\mu$Hz)'
+eps_sc = '$\epsilon$, corrected'
+surf_corr_at_numax = 'correction at $\nu_{\rm max}$ ($\mu$Hz)'
+surf_corr_at_1p1_numax = 'correction at $1.1\nu_{\rm max}$ ($\mu$Hz)'
+chi2 = '$\chi^2$'
+chi2_classical = '$\chi^2$, classical'
+chi2_seismic = '$\chi^2$, seismic'
+
+
 [computing]
 # Number of worker processes. Each one holds one track file in memory at a time.
 workers = 1
@@ -128,6 +172,12 @@ seismic_chi2_per_mode = true
 # "prescribed":   "combined", with coefficients from a prescription instead of a fit
 # "marginalized": no correction; the chi2 allows for any offset of each mode up to a
 #                 maximum, small ones being more likely. Kallinger (2026)
+# "ratios":       no correction; compares ratios of small to large separations, in which the
+#                 surface effect cancels. Roxburgh & Vorontsov (2003, 2013)
+# "epsilon":      no correction; compares the phases epsilon of all degrees, after removing a
+#                 smooth function of frequency common to them. Roxburgh (2016)
+# "ratios" and "epsilon" need l=0 modes and those of another degree, all of them p modes:
+# leave mixed modes out of modes_file.
 surface_method = "cubic"
 
 # For the corrections: discard models in which that of any matched mode is positive.
@@ -152,6 +202,21 @@ surface_offset_exponent = 4.9
 # than 3 modes. [0, 1, 2] suits main-sequence stars, but leave out degrees with mixed
 # modes. [] turns it off.
 surface_curvature_degrees = [0]
+
+# For "ratios": which ones to use, out of "r01", "r10" and "r02". Those a star has no modes
+# for are skipped. "r01" and "r10" hold the same information, so only one of them is allowed.
+# r02 is relative to the large separation of l=1 modes, or to that of l=0 modes if a star
+# has no l=1 modes or neither "r01" nor "r10" is used.
+surface_ratios = ["r01", "r02"]
+
+# For "epsilon": number of terms of the smooth function, a sum of Chebyshev polynomials. It
+# is lowered to the number of l=0 modes minus one if a star has few.
+surface_epsilon_terms = 4
+
+# For "ratios" and "epsilon": also compare the frequencies of this many l=0 modes, the lowest
+# ones, directly. Both methods hardly constrain the mean density, and thus the radius; the
+# surface effect is smallest at low frequency. 0 turns it off.
+surface_lowest_modes = 1
 
 
 [model_error]

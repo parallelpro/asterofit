@@ -80,8 +80,7 @@ def load_star(star, parts, config):
     parts = [part.read() if isinstance(part, _Block) else part for part in parts]
     columns = _concatenate([empty_columns(star, config), *parts])
     if config.use_seismic:
-        mod_freq = columns["mod_freq_sc" if config.correct_surface else "mod_freq"]
-        columns |= seismic_chi2(mod_freq, star, config)
+        columns |= seismic_chi2(columns, star, config)
     columns["chi2"] = total_chi2(columns, config)
     return columns
 

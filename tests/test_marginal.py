@@ -92,7 +92,7 @@ def test_a_surface_effect_does_not_matter_but_the_opposite_does(config):
     star = make_star()
     offset = 0.05 * DNU * (star.freq / NUMAX) ** 4.9
     models = star.freq + np.array([offset, -offset])
-    marginal, plain = (seismic_chi2(models, star, c)["chi2_seismic"]
+    marginal, plain = (seismic_chi2({"mod_freq": models}, star, c)["chi2_seismic"]
                        for c in (config, replace(config, surface_method="none")))
     assert marginal[0] < 5 and marginal[1] > 100
     assert np.all(plain > 100)

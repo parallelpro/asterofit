@@ -6,6 +6,8 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from scipy.ndimage import gaussian_filter, gaussian_filter1d
 
+from .chi2 import common_function, mode_variance, seismic_parts
+from .config import read_labels
 from .sheet import (
     BLUE,
     DATA,
@@ -22,34 +24,24 @@ from .sheet import (
     number,
     sheet,
 )
-from .summary import QUANTILES, model_weights, quantile
+from .summary import median_and_errors, model_weights, quantile
 
 __all__ = ["plot_posterior", "plot_echelle", "plot_constraints", "plot_HR_diagrams", "echelle"]
 
 MU = r"$\mu$Hz"
-# Labels of common columns, and factors to convert them from the units of MESA.
-LABELS = {
-    "star_age": ("age (Gyr)", 1e-9), "star_mass": (r"$M$ (M$_\odot$)", 1), "radius": (r"$R$ (R$_\odot$)", 1),
-    "luminosity": (r"$L$ (L$_\odot$)", 1), "Teff": (r"$T_{\rm eff}$ (K)", 1), "FeH": ("[Fe/H]", 1),
-    "log_g": (r"$\log g$", 1), "logg": (r"$\log g$", 1), "Yinit": (r"$Y_{\rm init}$", 1),
-    "Zinit": (r"$Z_{\rm init}$", 1), "amlt": (r"$\alpha_{\rm MLT}$", 1),
-    "Dnu_freq": (rf"$\Delta\nu$ ({MU})", 1), "eps": (r"$\epsilon$", 1),
-    "Dnu_freq_sc": (rf"$\Delta\nu$, corrected ({MU})", 1), "eps_sc": (r"$\epsilon$, corrected", 1),
-    "surf_corr_at_numax": (rf"correction at $\nu_{{\rm max}}$ ({MU})", 1),
-    "surf_corr_at_1p1_numax": (rf"correction at $1.1\nu_{{\rm max}}$ ({MU})", 1),
-    "chi2": (r"$\chi^2$", 1), "chi2_classical": (r"$\chi^2$, classical", 1), "chi2_seismic": (r"$\chi^2$, seismic", 1),
-}
 # The posterior from all constraints is filled; those from one kind of constraints are lines.
 PARTS = {"chi2_classical": ("classical only", GREEN), "chi2_seismic": ("seismic only", PURPLE)}
+# Parts of the seismic chi2 that are not a degree.
+PART_LABELS = {"ratios": "ratios", "epsilon": r"$\epsilon$", "lowest": r"lowest $\ell=0$"}
 SHARES = 0.95, 0.68  # of the weight inside of a contour
 CELLS, BLUR = 40, 1.5  # cells per axis of a distribution, and its smoothing in cells
 N_MODELS = 10  # most probable models shown in the echelle
 
 
-def _label(name, values):
+def _label(name, values, labels):
     """How a column is called in a figure, and the factor its values are multiplied by."""
-    if name in LABELS:
-        return LABELS[name]
+    if name in labels:
+        return labels[name]["label"], labels[name]["factor"]
     size = np.max(np.abs(values), initial=0, where=np.isfinite(values))
     if size == 0 or 1e-3 <= size < 1e5:
         return name, 1
@@ -61,7 +53,7 @@ def _name(star, config):
     return f"{config.star_id_column} {star.star_id}"
 
 
-def _results(row, names, columns, table):
+def _results(row, names, columns, table, labels):
     """The column of results that is common to all figures, with ``table`` in the middle."""
     flags = dict.fromkeys(row["flag"].split(";"), "") if row["flag"] else {"none": ""}
     best = {"total": "chi2", "classical": "chi2_classical", "seismic": "chi2_seismic"}
@@ -69,8 +61,8 @@ def _results(row, names, columns, table):
     if names:
         lines = result["Median and 68% interval"] = {}
         for name in names:
-            label, factor = _label(name, columns[name])
-            lines[label] = interval(*(row[name + end] * factor for end in ("_p16", "", "_p84")))
+            label, factor = _label(name, columns[name], labels)
+            lines[label] = interval(*(row[name + end] * factor for end in ("", "_minus", "_plus")))
     return result | table | {
         r"$\chi^2$ of the best model": {k: number(row[v]) for k, v in best.items() if v in row},
         "Models": {"kept": number(row["n_models"]), "effective number": f"{row['n_effective']:.0f}"}}
@@ -99,14 +91,13 @@ def plot_posterior(star, columns, row, config, path=None):
     best = int(np.argmin(columns["chi2"]))
     values, labels, ranges = [], [], []
     for name in names:
-        label, factor = _label(name, columns[name])
+        label, factor = _label(name, columns[name], config.labels)
         values.append(columns[name] * factor)
         labels.append(label)
         ranges.append(_range(values[-1], weights, parts.values()))
 
     n = max(1, len(names))
-    others = [name for name in config.summary_columns if name != config.track_id_column]
-    results = _results(row, others, columns, {})
+    results = _results(row, config.summary_columns, columns, {}, config.labels)
     with sheet(_name(star, config), "Posterior of the parameters", results, (6.4 / n,) * n, (n,) * n, path,
                gap=0.06, between=0.06) as (figure, axes):
         for i, ax in enumerate(axes):
@@ -189,6 +180,7 @@ def plot_echelle(star, columns, row, config, path=None):
     Open symbols are observed modes, dots those of the best model and, paler, of the ten most
     probable ones. The panel on the right shows the mean difference and its scatter over the
     models, by weight. With surface_method "marginalized", the offsets allowed for are shaded.
+    With "ratios" and "epsilon", a third panel shows what is compared instead of frequencies.
 
     See :func:`plot_posterior` for the parameters.
     """
@@ -211,7 +203,10 @@ def plot_echelle(star, columns, row, config, path=None):
     mean = weights @ freq / total
     scatter = np.sqrt(weights @ (freq - mean) ** 2 / total)
     names = [name for name in config.derived_columns if name in columns]
-    seismic = {rf"$\chi^2$, $\ell={l:.0f}$": number(columns[f"chi2_seismic_l{l:.0f}"][best]) for l in star.degrees}
+    seismic = {}
+    for part in seismic_parts(star, config):
+        name = PART_LABELS.get(part) or rf"$\ell={part[1:]}$"
+        seismic[rf"$\chi^2$, {name}"] = number(columns[f"chi2_seismic_{part}"][best])
     table = {
         "Observed": {rf"$\nu_{{\rm max}}$ ({MU})": number(star.numax), rf"$\Delta\nu$ ({MU})": number(star.Dnu),
                      r"$\epsilon$": number(round(eps, 3))},
@@ -223,14 +218,16 @@ def plot_echelle(star, columns, row, config, path=None):
 
     room = 0.6 * star.Dnu
     limits = star.freq.min() - room, star.freq.max() + room
-    with sheet(_name(star, config), "Echelle, and differences to the models", _results(row, names, columns, table), (6.3,),
-               (2,), path) as (figure, (ax, right)):
+    results = _results(row, names, columns, table, config.labels)
+    with sheet(_name(star, config), "Echelle, and differences to the models", results, (6.3,),
+               (3 if config.compare_phases else 2,), path) as (figure, (ax, right, *third)):
         right.axvline(0, color=INK, lw=0.8)
         if config.marginalize_surface:
             nu = np.linspace(*limits, 200)
             allowed = config.surface_max_offset * star.Dnu * (nu / star.numax) ** config.surface_offset_exponent
             right.fill_betweenx(nu, 0, allowed, color=LIGHT, alpha=0.5, lw=0, label="allowed offset")
         reach = [0.0]
+        keys = right if third else ax  # where there is room for the legend
         for l in star.degrees:
             marker, color = DEGREES.get(int(l), ("D", MUTED))
             mask = star.l == l
@@ -238,7 +235,8 @@ def plot_echelle(star, columns, row, config, path=None):
             models = freq[probable][:, mask].ravel()
             ax.plot(phase(models), models, ".", color=color, ms=4, mew=0, alpha=0.45)
             ax.plot(phase(freq[best, mask]), freq[best, mask], ".", color=color, ms=5)
-            ax.plot(phase(nu), nu, marker, mfc="none", mec=color, ms=5, mew=1.1, label=rf"$\ell={l:.0f}$")
+            ax.plot(phase(nu), nu, marker, mfc="none", mec=color, ms=5, mew=1.1)
+            keys.plot([], [], marker, mfc="none", mec=color, ms=5, mew=1.1, label=rf"$\ell={l:.0f}$")
             error = np.hypot(scatter[mask], star.freq_err[mask])
             right.errorbar(mean[mask] - nu, nu, xerr=error, fmt=marker, mfc="none", mec=color, ecolor=color, ms=5,
                            mew=1.1, elinewidth=0.8)
@@ -256,7 +254,38 @@ def plot_echelle(star, columns, row, config, path=None):
         margin = 0.12 * (high - low) or 1.0
         ax.set(xlim=(left, left + 1), ylim=limits, xlabel=r"$\nu/\Delta\nu$ $-$ order", ylabel=f"Frequency ({MU})")
         right.set(xlim=(low - margin, high + margin), ylim=limits, yticklabels=[], xlabel=f"Model $-$ observed ({MU})")
+        for panel in third:
+            _phases(panel, star, columns, probable, best, config)
+            panel.set(ylim=limits, yticklabels=[])
     return figure
+
+
+def _phases(ax, star, columns, probable, best, config):
+    """What surface_method "ratios" or "epsilon" compares, against frequency."""
+    variance = mode_variance(columns["mod_freq"] - star.freq, star, config)
+    if config.surface_method == "ratios":
+        ratios = star.ratios
+        error = np.sqrt(ratios.gradient**2 @ variance)
+        for kind in ratios.kinds:
+            marker, color = DEGREES[2 if kind == "r02" else 1]
+            use = ratios.kind == kind
+            nu, models = ratios.freq[use], columns["mod_ratios"][:, use]
+            ax.plot(models[probable].T, nu, "-", color=color, lw=0.6, alpha=0.3)
+            ax.plot(models[best], nu, "-", color=color, lw=1.2)
+            ax.errorbar(ratios.value[use], nu, xerr=error[use], fmt=marker, mfc="none", mec=color, ecolor=color, ms=5,
+                        mew=1.1, elinewidth=0.8, label=f"$r_{{{kind[1:]}}}$")
+        ax.set_xlabel("Ratio (lines: models)")
+        return
+    difference = columns["diff_eps"][best]
+    for l in star.degrees:
+        marker, color = DEGREES.get(int(l), ("D", MUTED))
+        mask = star.l == l
+        ax.errorbar(difference[mask], star.freq[mask], xerr=np.sqrt(variance[mask]) / star.Dnu, fmt=marker, mfc="none",
+                    mec=color, ecolor=color, ms=5, mew=1.1, elinewidth=0.8)
+    nu = np.linspace(star.freq.min(), star.freq.max(), 200)
+    ax.plot(common_function(difference[None], variance, star, config, nu)[0], nu, color=INK, lw=0.8,
+            label="common function")
+    ax.set_xlabel(r"$\epsilon$, best model $-$ observed")
 
 
 def plot_constraints(star, columns, row, config, path=None):
@@ -285,14 +314,15 @@ def plot_constraints(star, columns, row, config, path=None):
     if observed:
         table["Observed"], table["Posterior"] = {}, {}
         for name, value, error in observed:
-            label, factor = _label(name, columns[name])
+            label, factor = _label(name, columns[name], config.labels)
             table["Observed"][label] = number(value * factor, error * factor)
-            table["Posterior"][label] = interval(*quantile(columns[name], QUANTILES, weights) * factor)
+            table["Posterior"][label] = interval(*(x * factor for x in median_and_errors(columns[name], weights)))
     counts = [n for n in (len(observed), len(names)) if n]
-    with sheet(_name(star, config), "Constraints, and the models that satisfy them", _results(row, [], columns, table),
+    results = _results(row, [], columns, table, config.labels)
+    with sheet(_name(star, config), "Constraints, and the models that satisfy them", results,
                (2.4,) * len(counts), counts, path) as (figure, axes):
         for ax, (name, value, error) in zip(axes, observed):
-            label, factor = _label(name, columns[name])
+            label, factor = _label(name, columns[name], config.labels)
             x, value, error = columns[name] * factor, value * factor, error * factor
             low, high = _range(x, weights, parts.values())
             limits = min(low, value - 3 * error), max(high, value + 3 * error)
@@ -316,7 +346,7 @@ def plot_constraints(star, columns, row, config, path=None):
         order = np.argsort(-weights, kind="stable")
         needed = np.searchsorted(np.cumsum(weights[order]), 0.95 * weights.sum()) + 1
         for i, (ax, name) in enumerate(zip(axes[len(observed):], names)):
-            label, factor = _label(name, columns[name])
+            label, factor = _label(name, columns[name], config.labels)
             x = columns[name] * factor
             ax.plot(x, excess, ".", color=DATA, ms=1.5, rasterized=True, label="kept models" if i == len(names) - 1 else None)
             ax.plot(x[order[:needed]], excess[order[:needed]], ".", color=BLUE, ms=3,
@@ -336,10 +366,10 @@ def plot_constraints(star, columns, row, config, path=None):
 def plot_HR_diagrams(samples, estimates, zvals=None,
                      Teff=("Teff", "log_Teff"), lum=("luminosity", "log_L", "lum"),
                      delta_nu=("delta_nu", "delta_nu_scaling", "delta_nu_freq", "dnu"),
-                     nu_max=("nu_max", "numax"), log_g=("log_g", "logg")):
+                     nu_max=("nu_max", "numax"), log_g=("log_g", "logg"), labels=None):
     """Scatter plots of luminosity, Dnu, numax and log g against Teff.
 
-    Not used by the pipeline. The keyword arguments list the column names accepted
+    Not used by the pipeline. ``Teff`` to ``log_g`` list the column names accepted
     for each quantity; every one present in ``estimates`` gets a panel.
 
     Parameters
@@ -348,6 +378,8 @@ def plot_HR_diagrams(samples, estimates, zvals=None,
     estimates : sequence of str, the parameter names
     zvals : (Nsample,) array, optional
         Shade of each sample, e.g. its log-likelihood. The highest are darkest.
+    labels : dict, optional
+        Labels to use instead of the default ones, like the option ``labels``.
 
     Returns
     -------
@@ -365,14 +397,17 @@ def plot_HR_diagrams(samples, estimates, zvals=None,
         figure = Figure(figsize=(2.6 * n_col + 1.2, 2.6 * n_row + 0.6), dpi=DPI)
         FigureCanvasAgg(figure)
         axes = figure.subplots(n_row, n_col, squeeze=False).ravel()
-        x = samples[:, names.index(x_name)]
+        labels = read_labels(labels or {})
+        x_label, factor = _label(x_name, samples[:, names.index(x_name)], labels)
+        x = samples[:, names.index(x_name)] * factor
         order = np.arange(len(x)) if zvals is None else np.argsort(zvals)
         color = dict(color=BLUE) if zvals is None else dict(c=np.asarray(zvals)[order], cmap="Blues")
         for ax, name in zip(axes, y_names):
-            y = samples[:, names.index(name)]
+            label, factor = _label(name, samples[:, names.index(name)], labels)
+            y = samples[:, names.index(name)] * factor
             points = ax.scatter(x[order], y[order], marker=".", s=2, **color)
             limits = quantile(y, (0.002, 0.998))
-            ax.set(xlabel=_label(x_name, x)[0], ylabel=_label(name, y)[0], xlim=quantile(x, (0.998, 0.002)),
+            ax.set(xlabel=x_label, ylabel=label, xlim=quantile(x, (0.998, 0.002)),
                    ylim=limits if name in lum else limits[::-1])
         for ax in axes[len(y_names):]:
             ax.set_visible(False)
