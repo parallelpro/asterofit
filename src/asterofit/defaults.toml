@@ -76,6 +76,20 @@ track_cutoff_column = "acoustic_cutoff"
 # track_feh_column = "FeH"
 
 
+[interpolation]
+# Number of models to add between every two neighbours on a track, by interpolation. 0 turns
+# it off. Use it if Dnu changes by more from one model to the next than its error in the
+# results: tracks then step over the region that fits. For steps of 3 times the error, 4 was
+# enough; with a larger number the results hardly changed. The run takes longer, and data.h5
+# grows in proportion.
+# Everything is linear in age from one neighbour to the other, also the columns in identifiers:
+# a profile number of 578.3 is a model between the profiles 578 and 579. This needs
+# track_age_column, track_n_column, and track_id_column if a table holds several tracks.
+# Modes must be p modes, or the most p-like one of each order. Steps in age that count as
+# gaps (see use_age_prior) are not filled.
+interpolated_models = 0
+
+
 [output]
 # Folder for the results. Each star gets a subfolder.
 output_dir = "output/"

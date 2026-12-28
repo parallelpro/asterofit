@@ -65,7 +65,9 @@ See `examples/demo.py` for a complete example.
 
 ## How it works
 
-1. **Scan** (`scan.py`): every model of every track is scored against every star.
+1. **Scan** (`scan.py`): every model of every track is scored against every star. Models can
+   be added between those of a track by interpolation (`tables.py`), see
+   `interpolated_models` in the options.
    A model is kept if its classical chi2 is below 16 and, for seismic runs, if
    its modes can be matched to the observed ones and give a Dnu within 15% of the
    observed value. Model frequencies can be corrected for the surface effect
@@ -85,7 +87,7 @@ See `examples/demo.py` for a complete example.
 | `<star>/posterior.png` | corner plot: all constraints, and the classical and seismic ones alone |
 | `<star>/echelle.png` | echelle diagram, and model minus observed frequency of every mode; also the ratios or epsilon, if they are compared instead |
 | `<star>/constraints.png` | observed values with their posterior, and chi2 of the models against each parameter |
-| `<star>/data.h5` | all columns of all kept models |
+| `<star>/data.h5` | all columns of all kept models, including interpolated ones |
 | `<star>/log.txt` | the reason, if there were too few models |
 
 `minus` and `plus` are the distances from the median to the ends of the 68% interval (the 16
@@ -105,7 +107,7 @@ Read `flag` first; it is also at the top of every figure:
 
 | Flag | Meaning |
 | --- | --- |
-| `few_effective_models` | fewer than 30 models carry the weight (`n_effective`): the grid is too coarse for this star, and the error bars are not reliable |
+| `few_effective_models` | fewer than 30 models carry the weight (`n_effective`): the grid is too coarse for this star, and the error bars are not reliable. With `interpolated_models`, tracks are counted instead, because models added to the same track are not independent |
 | `poor_classical_fit` | the best model misses the observables by more than 3 sigma |
 | `poor_seismic_fit` | the best model has a chi2 per mode (or per ratio) above 3 for some degree |
 | `surface_wrong_sign` | the fitted surface correction raises the frequencies at numax, but the surface effect needs them lowered |
@@ -121,7 +123,8 @@ The scan is split over `workers` processes. To use another backend, set
 - **Kept models**: up to `model_memory_gb` in total stays in memory during the
   scan. The rest goes to a temporary file in `output_dir`, which is deleted when
   the `grid` object is. Expect a peak of up to 5 times this value, because of the copies
-  made when moving results between processes.
+  made when moving results between processes. With `interpolated_models`, there are more
+  kept models, so more goes to the file, and `data.h5` is larger.
 - **Output**: each worker then loads the kept models of one star at a time.
 
 ## Development

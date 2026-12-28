@@ -84,12 +84,12 @@ class Grid:
         logger.info("scanning %d tracks for %d stars", self.Ntrack, self.Nstar)
         n_task = max(1, min(self.Ntrack, config.workers * TASKS_PER_WORKER))
         bounds = np.linspace(0, self.Ntrack, n_task + 1).astype(int)
-        chunks = [self.tracks[start:stop] for start, stop in zip(bounds[:-1], bounds[1:])]
+        chunks = [range(start, stop) for start, stop in zip(bounds[:-1], bounds[1:])]
         # each task may keep an equal share in memory, so that together they respect the limit
         limit = config.model_memory_gb * 1e9 / n_task
         stores = [ModelStore(len(stars), scratch.path / str(i), limit) for i in range(n_task)]
-        stores = list(map_(_scan_tracks, [self.read_models] * n_task, chunks,
-                           [stars] * n_task, [config] * n_task, stores))
+        stores = list(map_(_scan_tracks, [self.read_models] * n_task, [self.tracks[c.start:c.stop] for c in chunks],
+                           chunks, [self.Ntrack] * n_task, [stars] * n_task, [config] * n_task, stores))
         parts = [[part for store in stores for part in store.parts(istar)] for istar in range(len(stars))]
         self.star_results = StarResults(stars, parts, config, scratch)
 
@@ -100,20 +100,22 @@ class Grid:
             write_summary(stars, rows, config)
 
 
-def _scan_tracks(read_models, tracks, stars, config, store):
-    """Score a chunk of tracks, adding the kept models to ``store``."""
-    for track in tracks:
-        _scan_track(read_models, track, stars, config, store)
+def _scan_tracks(read_models, tracks, numbers, n_table, stars, config, store):
+    """Score a chunk of the tables, adding the kept models to ``store``."""
+    for track, number in zip(tracks, numbers):
+        _scan_track(read_models, track, number, n_table, stars, config, store)
     return store
 
 
-def _scan_track(read_models, track, stars, config, store):
+def _scan_track(read_models, track, number, n_table, stars, config, store):
     # a function of its own, so that a table is freed before the next one is read
     table = read_models(track)
     if table is None:
         logger.info("skipping track %s", track)
         return
     for istar, columns in enumerate(score_track(table, stars, config)):
+        if "track" in columns:  # so far, they are numbered 0, 1, 2, ... in each table
+            columns["track"] = columns["track"] * n_table + number
         store.append(istar, columns)
 
 

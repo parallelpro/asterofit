@@ -108,6 +108,8 @@ class Config:
     track_teff_column: str | None = None
     track_feh_column: str | None = None
 
+    interpolated_models: int
+
     output_dir: str
     save_summary: bool
     save_echelle: bool
@@ -188,10 +190,14 @@ class Config:
             raise ValueError("at least one of 'use_classical' and 'use_seismic' must be True")
         if self.workers < 1:
             raise ValueError("'workers' must be at least 1")
+        if not isinstance(self.interpolated_models, int) or self.interpolated_models < 0:
+            raise ValueError("'interpolated_models' must be a whole number, 0 or larger")
+        if self.interpolated_models and self.use_seismic and self.track_n_column is None:
+            raise ValueError("'interpolated_models' needs 'track_n_column', to tell which l=0 modes are the same")
         if self.use_seismic:
             self._validate_seismic()
 
-        clash = {*self.parameters, *self.identifiers} & {*self.derived_columns, *(["prior"] if self.use_age_prior else [])}
+        clash = {*self.parameters, *self.identifiers} & {*self.derived_columns, *self.weight_columns}
         if clash:
             raise ValueError(f"parameter name(s) reserved for computed columns: {sorted(clash)}")
         # catch this now, not after the whole grid has been scanned
@@ -249,9 +255,14 @@ class Config:
         return self.use_seismic and self.surface_method in ("ratios", "epsilon")
 
     @property
+    def weight_columns(self):
+        """Columns that say how much each model counts, and with which others it belongs together."""
+        return ("prior", "track") if self.interpolated_models else ("prior",) if self.use_age_prior else ()
+
+    @property
     def stored_columns(self):
         """Columns of the tracks to keep: the parameters, the identifiers, and the observables in use."""
-        computed = {*self.derived_columns, "prior"}
+        computed = {*self.derived_columns, *self.weight_columns}
         observables = self.observables if self.use_classical else ()
         return tuple(dict.fromkeys((*self.parameters, *self.identifiers,
                                     *(name for name in observables if name not in computed))))

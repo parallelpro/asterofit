@@ -102,14 +102,18 @@ def summary_row(star, columns, config, table):
     """The results of one star for ``summary.csv``, as a dict.
 
     ``n_effective`` is the number of equally probable models that would give results as
-    uncertain as these: ``sum(w)**2 / sum(w**2)`` for weights w. For every parameter X: the
+    uncertain as these: ``sum(w)**2 / sum(w**2)`` for weights w. With interpolation, it is that
+    of tracks, as models between the same two are not independent. For every parameter X: the
     median ``X``, and ``X_err``, ``X_minus``, ``X_plus`` and ``X_best``, from the ``table``
     made by :func:`summary_table`. For the flags see :func:`_flags`.
     """
     weights = model_weights(columns)
     best = int(np.argmin(columns["chi2"]))
+    independent = weights
+    if "track" in columns:
+        independent = np.bincount(np.unique(columns["track"], return_inverse=True)[1], weights)
     row = {"flag": "", "n_models": int(np.sum(weights > 0)),
-           "n_effective": weights.sum() ** 2 / np.sum(weights**2)}
+           "n_effective": independent.sum() ** 2 / np.sum(independent**2)}
     row |= {name: columns[name][best] for name in FITS if name in columns}
     row |= {f"{name}_best": table.loc[name, "best"] for name in config.identifier_columns}
     for name in config.summary_columns:

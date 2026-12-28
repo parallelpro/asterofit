@@ -1,7 +1,5 @@
 """Scoring the models of one track against the observed stars."""
 
-from dataclasses import dataclass
-
 import numpy as np
 
 from .dnu import fit_dnu
@@ -15,12 +13,12 @@ from .surface import (
     prescribed_anchors,
     prescribed_coefficients_batch,
 )
+from .tables import InterpolatedModels, Models, Modes
 
-__all__ = ["score_track", "empty_columns", "time_steps"]
+__all__ = ["score_track", "empty_columns"]
 
 CHI2_CLASSICAL_MAX = 16.0  # 4 sigma
 DNU_TOLERANCE = 0.15  # accepted relative difference between model and observed Dnu
-GAP_FACTOR = 100.0  # an age step this much longer than the ones next to it is a gap in the track
 BATCH_SIZE = 4096  # models scored at once; bounds memory
 
 
@@ -44,10 +42,11 @@ def score_track(table, stars, config):
     dict: for each star in turn, column name -> values of the kept models. Stars are
     scored one at a time, so that their results need not be in memory together.
     """
+    models = (InterpolatedModels if config.interpolated_models else Models)(table, config)
     # Only the candidates of each star are stored, not a chi2 for every star and model.
-    needed = np.zeros(len(table), dtype=bool)  # models that at least one star needs
+    needed = np.zeros(len(models), dtype=bool)  # models that at least one star needs
     if config.use_classical:
-        observables = np.column_stack([np.asarray(table[c], dtype=float) for c in config.observables])
+        observables = np.column_stack([models.column(name) for name in config.observables])
         candidates = []
         for star in stars:
             chi2 = _chi2_classical(observables, star)
@@ -55,17 +54,14 @@ def score_track(table, stars, config):
             candidates.append((rows, chi2[rows]))
             needed[rows] = True
     else:
-        candidates = [(np.arange(len(table)), None)] * len(stars)
+        candidates = [(np.arange(len(models)), None)] * len(stars)
         needed[:] = True
 
     if config.use_seismic:
         needed = np.flatnonzero(needed)
-        modes = _TrackModes(table, needed, config)  # unpack the modes once, for all stars
+        modes = models.modes(needed)  # unpack the modes once, for all stars
 
-    stored = {name: np.asarray(table[name]) for name in config.stored_columns}
-    if config.use_age_prior:
-        track = None if config.track_id_column is None else table[config.track_id_column]
-        prior = time_steps(table[config.track_age_column], track)
+    weights = models.weights()
     for star, (rows, chi2) in zip(stars, candidates):
         seismic = {}
         if config.use_seismic:
@@ -74,56 +70,18 @@ def score_track(table, stars, config):
             if chi2 is not None:
                 chi2 = chi2[np.searchsorted(rows, kept)]
             rows = kept
-        columns = {name: values[rows].astype(float) for name, values in stored.items()}
+        columns = {name: models.column(name, rows) for name in config.stored_columns}
         if config.use_classical:
             columns["chi2_classical"] = chi2
-        if config.use_age_prior:
-            columns["prior"] = prior[rows]
-        yield columns | seismic
+        yield columns | {name: values[rows] for name, values in weights.items()} | seismic
 
 
 def empty_columns(star, config):
     """What :func:`score_track` returns for a star when no model is kept."""
     names = [*config.stored_columns, *(["chi2_classical"] if config.use_classical else []),
-             *(["prior"] if config.use_age_prior else [])]
+             *config.weight_columns]
     columns = {name: np.empty(0) for name in names}
     return columns | (_empty_seismic(star, config) if config.use_seismic else {})
-
-
-def time_steps(age, track=None):
-    """The time each model stands for: half the interval between its two neighbours.
-
-    The steps of a track add up to the age range it covers, except for gaps: steps more
-    than GAP_FACTOR times longer than both adjacent ones, such as a phase for which there
-    are no models. Counting those would give the models next to a gap a huge weight.
-
-    Parameters
-    ----------
-    age : (Nmodel,) array
-    track : (Nmodel,) array, optional
-        Labels telling tracks apart, if there are several.
-    """
-    age = np.asarray(age, dtype=float)
-    if not np.all(np.isfinite(age)):
-        raise ValueError("the age prior needs a finite age for every model")
-    if track is None:
-        if np.any(np.diff(age) < 0):
-            raise ValueError("ages decrease within a table: if it holds more than one track, the "
-                             "age prior needs 'track_id_column'; otherwise, sort it by age")
-        track = np.zeros(len(age))
-    track = np.unique(np.asarray(track), return_inverse=True)[1]
-    order = np.lexsort((age, track))
-
-    # steps[i] lies between the models i-1 and i of the ordered list; zero between tracks
-    steps = np.zeros(len(age) + 1)
-    inner = np.where(np.diff(track[order]) == 0, np.diff(age[order]), 0.0)
-    steps[1:-1] = inner
-    adjacent = np.maximum(steps[:-2], steps[2:])
-    steps[1:-1] = np.where((adjacent > 0) & (inner > GAP_FACTOR * adjacent), 0.0, inner)
-
-    result = np.empty(len(age))
-    result[order] = (steps[:-1] + steps[1:]) / 2
-    return result
 
 
 def _chi2_classical(observables, star):
@@ -133,88 +91,9 @@ def _chi2_classical(observables, star):
     return np.einsum("ij,jk,ik->i", diff, star.params_cov_inv, diff)
 
 
-@dataclass
-class _Modes:
-    """Modes of one degree for a batch of models, ascending in frequency.
-
-    Arrays are (Nmodel, Nmode); ``freq`` is padded with +inf.
-    """
-
-    freq: np.ndarray
-    n: np.ndarray
-    inertia: np.ndarray
-    delta: np.ndarray | None = None  # surface correction already included in freq
-
-    def shifted(self, delta):
-        """These modes with a surface correction added (which can reorder them)."""
-        freq = self.freq + delta
-        freq[np.isnan(freq)] = np.inf
-        order = np.argsort(freq, axis=1, kind="stable")
-        arrays = [np.take_along_axis(a, order, axis=1) for a in (freq, self.n, self.inertia, delta)]
-        return _Modes(*arrays)
-
-
-class _TrackModes:
-    """The modes of selected models of a track, stored flat and served per degree."""
-
-    def __init__(self, table, rows, config):
-        freq, counts = _flatten(table[config.track_freq_column], rows)
-        l, _ = _flatten(table[config.track_l_column], rows)
-        n = inertia = None
-        if config.track_n_column is not None:
-            n, _ = _flatten(table[config.track_n_column], rows)
-        if config.correct_surface:
-            inertia, _ = _flatten(table[config.track_inertia_column], rows)
-        model = np.repeat(np.arange(len(rows)), counts)
-
-        self._n_model = len(rows)
-        self._flat = (model, freq, l, n, inertia)
-        self._by_degree = {}
-        self.scalars = {}
-        if config.correct_surface:
-            columns = {"cutoff": config.track_cutoff_column}
-            if config.surface_method == "prescribed":
-                columns = {"numax": config.track_numax_column, "teff": config.track_teff_column,
-                           "feh": config.track_feh_column}
-            self.scalars = {k: np.asarray(table[c], dtype=float)[rows] for k, c in columns.items()}
-
-    def _degree(self, l):
-        if l not in self._by_degree:
-            model, freq, degree, n, inertia = self._flat
-            index = np.flatnonzero((degree == l) & np.isfinite(freq))
-            index = index[np.lexsort((freq[index], model[index]))]
-            count = np.bincount(model[index], minlength=self._n_model)
-            start = np.cumsum(count) - count
-            if n is None:  # number the modes of each degree by frequency
-                order = np.arange(len(index)) - np.repeat(start, count)
-            else:
-                order = n[index]
-            nan = np.full(len(index), np.nan)
-            self._by_degree[l] = (start, count, freq[index], order.astype(float),
-                                  nan if inertia is None else inertia[index])
-        return self._by_degree[l]
-
-    def count(self, l, rows):
-        return self._degree(l)[1][rows]
-
-    def take(self, l, rows):
-        start, count, freq, n, inertia = self._degree(l)
-        column = np.arange(count[rows].max(initial=0))
-        real = column < count[rows, None]
-        index = np.where(real, start[rows, None] + column, 0)
-        return _Modes(np.where(real, freq[index], np.inf), n[index], inertia[index])
-
-
-def _flatten(column, rows):
-    """Concatenate the per-model arrays of a column; also return their lengths."""
-    arrays = [np.asarray(column[row], dtype=float) for row in rows]
-    counts = np.fromiter(map(len, arrays), dtype=np.intp, count=len(arrays))
-    return (np.concatenate(arrays) if arrays else np.empty(0)), counts
-
-
 def _score_seismic(modes, rows, star, config):
     """Returns the kept subset of ``rows`` and its seismic columns."""
-    if np.sum(star.l == 0) == 0 or (config.compare_phases and not star.has_phases):
+    if np.sum(star.l == 0) < 3 or (config.compare_phases and not star.has_phases):
         return rows[:0], _empty_seismic(star, config)
     enough = np.ones(len(rows), dtype=bool)
     for l in star.degrees:
@@ -231,7 +110,12 @@ def _score_seismic(modes, rows, star, config):
 
 
 def _score_batch(modes, rows, star, config):
-    raw_modes = {l: modes.take(l, rows) for l in star.degrees}
+    raw_modes = modes.take(star.degrees, rows)
+    enough = np.all([np.sum(np.isfinite(m.freq), axis=1) >= np.sum(star.l == l) for l, m in raw_modes.items()], axis=0)
+    if not np.all(enough):  # interpolated models lack the modes that only one neighbour has
+        rows, raw_modes = rows[enough], {l: m.of(enough) for l, m in raw_modes.items()}
+        if len(rows) == 0:
+            return rows, _empty_seismic(star, config)
     raw = _match(raw_modes, star)
     radial = star.l == 0
     dnu, eps = fit_dnu(raw.freq[:, radial], raw.n[:, radial], star.numax)
@@ -247,7 +131,7 @@ def _score_batch(modes, rows, star, config):
     if not config.correct_surface:
         return rows, columns
 
-    raw_modes = {l: _Modes(m.freq[keep], m.n[keep], m.inertia[keep]) for l, m in raw_modes.items()}
+    raw_modes = {l: m.of(keep) for l, m in raw_modes.items()}
     scalars = {name: values[rows] for name, values in modes.scalars.items()}
     corrected_modes, surface = _correct_surface(raw_modes, columns, scalars, star, config)
     corrected = _match(corrected_modes, star)
@@ -276,7 +160,7 @@ def _match(modes, star):
         index = match_sorted(star.freq[obs], m.freq)
         for name in names:
             matched[name][:, obs] = np.take_along_axis(getattr(m, name), index, axis=1)
-    return _Modes(**matched)
+    return Modes(**matched)
 
 
 def _compare_phases(modes, star, config):

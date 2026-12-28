@@ -8,8 +8,9 @@ from helpers import TARGET, make_params, make_track, object_column, write_stars
 from asterofit import Config
 from asterofit.chi2 import seismic_chi2, total_chi2
 from asterofit.observations import StarObs, load_stars
-from asterofit.scan import empty_columns, score_track, time_steps
+from asterofit.scan import empty_columns, score_track
 from asterofit.summary import model_weights, quantile
+from asterofit.tables import time_steps
 
 
 @pytest.fixture

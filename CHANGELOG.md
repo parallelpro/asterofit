@@ -20,6 +20,10 @@
 - `use_age_prior` weights each model by the time it stands for on its track, which is a
   prior uniform in age. It is off by default. Tables holding several tracks also need
   `track_id_column`. The weight is saved as the column `prior` in `data.h5`.
+- `interpolated_models` adds models between those of each track, for grids in which the
+  frequencies change by more from one model to the next than their errors. It is off by
+  default. `n_effective` then counts tracks. The number of the track is saved as the column
+  `track` in `data.h5`, and the weight of each model as `prior`. For p modes only.
 - `surface_method = "marginalized"` integrates the likelihood over an unknown offset of
   each mode instead of correcting the frequencies (Kallinger 2026, MNRAS 548, stag736).
   Eq. 17 of the paper has a sign error, which is not reproduced here.
