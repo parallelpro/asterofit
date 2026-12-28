@@ -13,9 +13,8 @@ from astropy.table import Table
 from asterofit import Config, grid
 
 ROOT = Path(__file__).resolve().parents[1]
-SAMPLE = "rg"  # "rg": red giants, "ms": main sequence
-NSTAR = 10  # stars per batch
-BATCH = 0
+STARS = [10000207, 9936015, 3527032, 5525400, 11204531,
+         7596701, 11564401, 10417364, 8172679, 11287012]  # KIC numbers
 
 
 def read_models(filepath):
@@ -26,29 +25,19 @@ def read_models(filepath):
 
 
 def read_sample():
-    """Select the stars to model, and their modes."""
+    """Read the stars to model, and their modes."""
     folder = ROOT / "test_samples"
-    if SAMPLE == "ms":
-        stars, modes = pd.read_excel(folder / "samples.xlsx"), pd.read_excel(folder / "modes.xlsx")
-        degrees = [0, 1, 2]
-    else:
-        stars, modes = pd.read_csv(folder / "samples_rg.csv"), pd.read_csv(folder / "modes_rg.csv")
-        degrees = [0, 2]
-
-    done = np.loadtxt(ROOT / "exists.txt", dtype=int)
-    use = (np.isfinite(stars["Dnu"]) & np.isfinite(stars["luminosity"])
-           & stars["[M/H]"].between(-0.7, 0, inclusive="neither")
-           & (stars["numax"] < 230) & ~stars["KIC"].isin(done))
-    stars = stars[use].sort_values("[M/H]").iloc[BATCH * NSTAR : (BATCH + 1) * NSTAR].copy()
+    stars, modes = pd.read_csv(folder / "samples_rg.csv"), pd.read_csv(folder / "modes_rg.csv")
+    stars = stars.set_index("KIC", drop=False).loc[STARS]
     stars["mod_e_freq"] = 0.1775 * (stars["numax"] / 3090) ** 0.4026
-    return stars, modes[modes["KIC"].isin(stars["KIC"]) & modes["l"].isin(degrees)]
+    return stars, modes[modes["KIC"].isin(STARS) & modes["l"].isin([0, 2])]
 
 
 def main():
     inputs = ROOT / "inputs"
     inputs.mkdir(exist_ok=True)
-    path_stars = inputs / f"samples_demo_{SAMPLE}_{BATCH}.csv"
-    path_modes = inputs / f"modes_demo_{SAMPLE}_{BATCH}.csv"
+    path_stars = inputs / "samples_demo.csv"
+    path_modes = inputs / "modes_demo.csv"
     stars, modes = read_sample()
     stars.to_csv(path_stars, index=False)
     modes.to_csv(path_modes, index=False)

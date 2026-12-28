@@ -13,7 +13,7 @@ dependencies = ["h5py", "matplotlib", "numpy", "pandas", "scipy"]
 dynamic = ["version"]
 
 [project.optional-dependencies]
-demo = ["astropy", "openpyxl"]
+demo = ["astropy"]
 test = ["astropy", "pytest"]
 
 [project.urls]
